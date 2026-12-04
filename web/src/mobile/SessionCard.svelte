@@ -195,7 +195,4 @@
   .proj svg { flex: none; }
   .pname { overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
   .dot { color: var(--m-text-4); }
-  @media (prefers-reduced-motion: reduce) {
-    .pulse::after, .blink { animation: none; }
-  }
 </style>

@@ -67,7 +67,6 @@ iframe {
 }
 .spin { animation: spin 1s linear infinite; }
 @keyframes spin { to { transform: rotate(360deg); } }
-@media (prefers-reduced-motion: reduce) { .spin { animation: none; } }
 .missing {
   width: 100%; height: 100%; box-sizing: border-box; padding: 16px;
   display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 10px;

@@ -887,6 +887,13 @@ func (s *Server) registerRoutes() {
 	s.api("PATCH /api/session-groups/{id}", s.handleUpdateSessionGroup)
 	s.api("DELETE /api/session-groups/{id}", s.handleDeleteSessionGroup)
 	s.api("GET /api/fs/list", s.handleFsList)
+	// Capsule weather: today's conditions for the personal-data location.
+	s.api("GET /api/weather", s.handleGetWeather)
+	s.api("POST /api/weather/location", s.handleSetWeatherLocation)
+	// Optional display font: preference, download status, and the cached TTF.
+	s.api("GET /api/fonts/nice/status", s.handleNiceFontStatus)
+	s.api("GET /api/fonts/nice/file", s.handleNiceFontFile)
+	s.api("PUT /api/fonts/nice/enabled", s.handleNiceFontEnabled)
 	s.api("GET /api/mobile/connect", s.handleMobileConnect)
 	if s.cfg.Native != nil {
 		// Desktop build only: OS-native capabilities. Absent under `octo serve`.
@@ -901,6 +908,7 @@ func (s *Server) registerRoutes() {
 		s.api("POST /api/native/window/toggle-maximise", s.handleNativeToggleMaximise)
 		s.api("POST /api/native/window/minimise", s.handleNativeMinimise)
 		s.api("POST /api/native/heartbeat", s.handleNativeHeartbeat)
+		s.api("POST /api/native/repaint", s.handleNativeRepaint)
 		s.api("POST /api/native/window/close", s.handleNativeClose)
 		s.api("GET /api/native/window/state", s.handleNativeWindowState)
 		s.api("POST /api/native/open-external", s.handleNativeOpenExternal)

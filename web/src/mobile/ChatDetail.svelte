@@ -559,7 +559,6 @@
   }
   .caret { color: var(--m-accent); animation: bk 1.1s steps(1) infinite; }
   @keyframes bk { 50% { opacity: .2 } }
-  @media (prefers-reduced-motion: reduce) { .caret { animation: none } }
   .tools {
     align-self: stretch;
     min-width: 0;
@@ -617,7 +616,6 @@
     border-right-color: transparent;
     animation: spin .8s linear infinite;
   }
-  @media (prefers-reduced-motion: reduce) { .steer .spin { animation: none } }
   .composer {
     flex: none;
     display: flex;
@@ -787,7 +785,6 @@
   .step.in_progress { font-weight: 500; }
   .step.in_progress::before { border-color: var(--m-accent); border-right-color: transparent; animation: spin .8s linear infinite; }
   @keyframes spin { to { transform: rotate(360deg) } }
-  @media (prefers-reduced-motion: reduce) { .step.in_progress::before { animation: none } }
   .stop {
     display: flex;
     align-items: center;

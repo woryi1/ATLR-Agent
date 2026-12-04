@@ -743,6 +743,9 @@ func (b *nativeBridge) showWindowAt(hash string) {
 			win.SetURL(target)
 		}
 	}
+	// Capture whether this show is a tray restore before clearing the flag: a
+	// hidden WebView2 is exactly the case whose compositor surface may be gone.
+	wasHidden := b.hidden.Load()
 	// Cleared before Show so the probe below judges a window the user asked for.
 	b.hidden.Store(false)
 	win.Show()
@@ -755,13 +758,55 @@ func (b *nativeBridge) showWindowAt(hash string) {
 		win.Restore()
 	}
 	win.Focus()
-	// The probe anchors its verdict to this moment: a page only owes evidence
-	// of life AFTER it was asked to come up. A freshly created window is
-	// exempt — its first load can outlast the probe window, and if it never
-	// comes up the next show judges it.
+	// A restored WebView2 can come back with a valid page and a dead compositor
+	// surface (the black-window report). Nudge it once the window is actually
+	// visible so the surface is rebuilt before the heartbeat watchdog has to
+	// consider the heavier revive. Only on an existing window: a fresh one has
+	// no surface to repair yet and its first paint is on the way.
 	if !created {
+		if wasHidden {
+			time.AfterFunc(60*time.Millisecond, func() { nudgeRepaint(win) })
+		}
 		b.probeAfterShow(win)
 	}
+}
+
+// Repaint nudges every visible window's surface. The frontend calls this over
+// /api/native/repaint when it becomes visible again; the heartbeat probe calls
+// nudgeRepaint directly for the window it is judging. All windows are covered
+// because the desktop shell stacks several independent WebViews (main, pet,
+// in-app browser), and a surface that went stale in the background must not
+// leave any of them black.
+func (b *nativeBridge) Repaint() {
+	if b.app == nil {
+		return
+	}
+	for _, w := range b.app.Window.GetAll() {
+		if ww, ok := w.(*application.WebviewWindow); ok && ww != nil {
+			nudgeRepaint(ww)
+		}
+	}
+}
+
+// nudgeRepaint forces WebView2 to rebuild its compositor surface by changing
+// the window size by one pixel and restoring it on the next frame. A same-size
+// SetSize is a no-op at the Win32 level, which is why the +1 exists. The
+// restore is guarded: if the user resized (or the window moved to another
+// state) in between, the captured size is stale and must not be written back.
+func nudgeRepaint(w *application.WebviewWindow) {
+	if w == nil || w.IsMinimised() || !w.IsVisible() {
+		return
+	}
+	width, height := w.Size()
+	if width <= 0 || height <= 0 {
+		return
+	}
+	w.SetSize(width, height+1)
+	time.AfterFunc(32*time.Millisecond, func() {
+		if cw, ch := w.Size(); cw == width && ch == height+1 {
+			w.SetSize(width, height)
+		}
+	})
 }
 
 // Webview liveness timings. Every verdict is reached from evidence produced

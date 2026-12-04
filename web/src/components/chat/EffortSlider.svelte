@@ -287,9 +287,4 @@
 .es-ticks span.edge-r { transform: translateX(-100%); }
 .es-ticks .on { color: var(--text); font-weight: 600; }
 
-/* Svelte's JS-driven transitions ignore CSS media queries; this block is the
-   static-CSS half. */
-@media (prefers-reduced-motion: reduce) {
-  .effort, .effort * { transition-duration: 0.01ms !important; animation-duration: 0.01ms !important; }
-}
 </style>

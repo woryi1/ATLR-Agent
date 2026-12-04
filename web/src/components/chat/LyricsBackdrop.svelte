@@ -104,7 +104,4 @@
        watermark without crowding the transcript. */
     .lyr-backdrop { display: none; }
   }
-  @media (prefers-reduced-motion: reduce) {
-    .lyr-track, .lyr-line { transition: none; }
-  }
 </style>

@@ -1900,9 +1900,8 @@ import QuestionModal from '../components/overlays/QuestionModal.svelte'
     if (!sc || !el) return
     const offset = () => el.getBoundingClientRect().top - sc.getBoundingClientRect().top - 90
     const target = Math.max(0, sc.scrollTop + offset())
-    const reduce = window.matchMedia?.('(prefers-reduced-motion: reduce)').matches
     cancelJumpSettle?.()
-    sc.scrollTo({ top: target, behavior: reduce ? 'auto' : 'smooth' })
+    sc.scrollTo({ top: target, behavior: 'smooth' })
     cancelJumpSettle = settleScroll(sc, el, offset)
   }
 
@@ -3938,19 +3937,12 @@ import QuestionModal from '../components/overlays/QuestionModal.svelte'
   from { opacity: 0; transform: translateY(-50%) translateX(6px); }
   to { opacity: 1; transform: translateY(-50%) translateX(0); }
 }
-@media (prefers-reduced-motion: reduce) {
-  .msg-rail-fill, .msg-rail-dot { transition: none; }
-  .msg-rail-tip { animation: none; }
-}
 /* Session-switch fade: opacity only, so scroll geometry and the fixed
    children in the conversation are untouched. */
 .messages.session-fade { animation: chat-session-in 190ms cubic-bezier(0.22, 1, 0.36, 1); }
 @keyframes chat-session-in {
   from { opacity: 0.45; }
   to   { opacity: 1; }
-}
-@media (prefers-reduced-motion: reduce) {
-  .messages.session-fade { animation: none; }
 }
 .messages-inner {
   max-width: var(--chat-content-max-width); margin: 0 auto;

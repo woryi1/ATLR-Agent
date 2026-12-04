@@ -122,8 +122,4 @@
     0%, 100% { transform: scale(1); }
     50%      { transform: scale(1.012); }
   }
-  @media (prefers-reduced-motion: reduce) {
-    .effort-art-img { animation: none; }
-    .effort-art-linger .effort-art-img { animation: none; }
-  }
 </style>

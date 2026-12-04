@@ -17,6 +17,7 @@
   import { installLaStorageBridge } from './lib/laStorage'
   import { loadLanding, loadLightApps, onStartScreen, postCapsuleNotice, clearCapsuleNotice } from './lib/stores'
   import { startNativeHeartbeat } from './lib/nativeHeartbeat'
+  import { initWeather } from './lib/weather'
   import { normalizeHash, hashPicksChatTarget } from './lib/hashRouting'
   import { pruneSessions } from './lib/genui/panel-state'
   import { onTurnEnded as onDiffTurnEnded, resetDiff } from './lib/diff'
@@ -268,6 +269,9 @@
     // Desktop shell: report page liveness so the shell can revive a dead or
     // black webview instead of foregrounding it. Inert in a real browser.
     const stopHeartbeat = startNativeHeartbeat()
+    // Capsule weather: read today's conditions, ask for a fresh location fix
+    // once, and keep the reading current while the window stays open.
+    const stopWeather = initWeather()
     // Drop persisted GenUI panel state for sessions that no longer exist. The
     // session list is the natural GC point: it is when a deletion made
     // anywhere else first becomes visible to this client.
@@ -276,7 +280,7 @@
     // before the list has been fetched. pruneSessions ignores an empty list
     // for exactly that reason — see the comment there.
     const stopPanelGC = sessions.subscribe(list => pruneSessions(list.map(s => s.id)))
-    const cleanup = () => { cancelled = true; uninstallLinks(); stopHeartbeat(); stopPanelGC(); ws.disconnect() }
+    const cleanup = () => { cancelled = true; uninstallLinks(); stopHeartbeat(); stopWeather(); stopPanelGC(); ws.disconnect() }
     // The onboard-status read is issued alongside the auth probe rather than
     // after it, taking one serial round trip out of every cold start. checkAuth
     // goes first: it runs synchronously up to its first await, which is where a
@@ -818,9 +822,6 @@
 @keyframes app-view-in {
   from { opacity: 0.2; }
   to   { opacity: 1; }
-}
-@media (prefers-reduced-motion: reduce) {
-  .main.view-fade { animation: none; }
 }
 .splash {
   height: 100%; display: flex; align-items: center; justify-content: center;

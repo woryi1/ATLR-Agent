@@ -11,11 +11,15 @@ import { mount, unmount } from 'svelte'
 import { get } from 'svelte/store'
 import ToolGroup from './ToolGroup.svelte'
 import { toasts } from '../../lib/stores'
+import { patchVizSettings } from '../../lib/music'
 
 let target: HTMLElement
 let app: Record<string, unknown> | null = null
 
 beforeEach(() => {
+  // These cases cover the card layout; the process tree (default on) is a
+  // separate presentation with its own body, so pin card mode here.
+  patchVizSettings({ processTree: false })
   target = document.createElement('div')
   document.body.appendChild(target)
 })

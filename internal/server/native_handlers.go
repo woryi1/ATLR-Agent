@@ -128,6 +128,13 @@ type NativeBridge interface {
 	// window signature — conflating that with "hidden" would make the failure
 	// this whole mechanism exists for undetectable.
 	Heartbeat(frameAgeMS int64, hidden bool, focused ...bool)
+
+	// Repaint asks the shell to nudge every visible WebView2 surface so the
+	// compositor submits a fresh frame. It is the non-destructive first response
+	// to a black/blank window after a restore: unlike the heartbeat watchdog it
+	// neither reloads the page nor replaces the window, so the user keeps their
+	// DOM, scroll position and playback state. No-op outside the desktop shell.
+	Repaint()
 }
 
 type nativePickFolderRequest struct {
@@ -394,6 +401,24 @@ func (s *Server) handleNativeHeartbeat(w http.ResponseWriter, r *http.Request) {
 	req := nativeHeartbeatRequest{FrameAgeMS: -1}
 	_ = readBodyJSON(r, &req)
 	s.cfg.Native.Heartbeat(req.FrameAgeMS, req.Hidden, req.Focused)
+	writeJSON(w, http.StatusOK, map[string]any{"ok": true})
+}
+
+// POST /api/native/repaint — ask the shell to nudge every visible WebView2
+// surface so the compositor submits a fresh frame. The page calls it when it
+// becomes visible again after a restore; it is the cheap fix that keeps DOM and
+// playback state, before the heartbeat watchdog would consider a revive.
+// Desktop only, loopback-gated.
+func (s *Server) handleNativeRepaint(w http.ResponseWriter, r *http.Request) {
+	if !isLocalRequest(r) {
+		writeError(w, http.StatusForbidden, "available only from the local machine")
+		return
+	}
+	if s.cfg.Native == nil {
+		writeError(w, http.StatusNotFound, "native bridge not available")
+		return
+	}
+	s.cfg.Native.Repaint()
 	writeJSON(w, http.StatusOK, map[string]any{"ok": true})
 }
 

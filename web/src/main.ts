@@ -6,6 +6,7 @@ import { initTheme, loadUserPacks, loadThemeSelection, whenBackgroundReady } fro
 import { initFramelessDrag } from './lib/framelessDrag'
 import { installArtifactThemeRefresh } from './lib/artifacts'
 import { applyTitlebarLift } from './lib/nativeWindow'
+import { initNiceFont } from './lib/niceFont'
 
 // Register the <iconify-icon> element and its bundled icon data before first
 // paint — and shut the door on Iconify's API, which the CDN build used to call
@@ -14,6 +15,12 @@ initIcons()
 
 // Apply the persisted theme before first paint so there's no light-mode flash.
 initTheme()
+
+// The display font has to be resolved before the boot splash paints too: the
+// splash is plain HTML inside the same document, so the `nice-font` class and
+// the @font-face rule reach it as soon as they land. Starting it here (rather
+// than in App.onMount) gives the download the whole splash duration to finish.
+initNiceFont()
 
 // ── Boot splash (dsh-startup-screen, adapted) ──────────────────────────────
 // The vendored plugin's client runtime (public/dsh-startup/) plays the boot
@@ -55,10 +62,10 @@ initTheme()
     // Crossfade instead of a hard cut: the splash used to vanish in one
     // frame, which read as the app "appearing" rather than the boot screen
     // handing over. Pin it over the page while it fades so nothing shifts.
-    const reduce = window.matchMedia?.('(prefers-reduced-motion: reduce)').matches
-    if (!root || reduce) {
+    // Always fade: this build keeps its animations on regardless of the OS
+    // "show animations" setting (see the prefers-reduced-motion overrides).
+    if (!root) {
       releaseMedia()
-      root?.remove()
       done()
       return
     }

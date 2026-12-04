@@ -20,6 +20,20 @@
   padding: 0;
 }
 
+/* 好看的字体：宿主字体下载完成后 <html> 会带 .nice-font，启动动画同样是
+   HTML，所以让它的三档字体变量一并改用 ATLR Nice（仍保留系统字体兜底）。 */
+html.nice-font #dsh-startup-root {
+  --dsu-din: "ATLR Nice", "Bahnschrift", "DIN Alternate", "DIN Condensed", "Archivo",
+    "Oswald", "Arial Narrow", "Liberation Sans Narrow", "Ubuntu Condensed",
+    "Roboto Condensed", "Noto Sans Display", "HarmonyOS Sans SC", "Microsoft YaHei",
+    "PingFang SC", sans-serif;
+  --dsu-mono: "ATLR Nice", "Cascadia Mono", "SFMono-Regular", "Consolas", "Menlo",
+    "DejaVu Sans Mono", "Liberation Mono", "Noto Sans Mono", ui-monospace, monospace;
+  --dsu-zh: "ATLR Nice", "Microsoft YaHei", "PingFang SC", "Hiragino Sans GB",
+    "HarmonyOS Sans SC", "Source Han Sans SC", "Noto Sans CJK SC", "Noto Sans SC",
+    "WenQuanYi Micro Hei", sans-serif;
+}
+
 #dsh-startup-root {
   /* —— 配色（浅色 / 参考片色板）—— */
   --dsu-bg: #e5e3df;

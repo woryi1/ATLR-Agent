@@ -238,9 +238,16 @@ func main() {
 	serveenv.Load()
 
 	// Pick the language for native dialogs/tray from the system UI language.
-
-	// Pick the language for native dialogs/tray from the system UI language.
 	applyLang()
+
+	// Windows paints a white "Not Responding" ghost over a window whose UI
+	// thread misses the OS liveness probe for ~5s. The hub's main thread is the
+	// Win32 message pump, so a long but legitimate stretch of work (server
+	// startup, a modal dialog) can exceed that window while the WebView2 page
+	// keeps painting normally — the "it looks hung but is still running" report.
+	// Suppress the ghost so a brief stall does not read as a crash; the real fix
+	// is keeping blocking work off this thread.
+	disableProcessWindowsGhosting()
 
 	settings := loadDesktopSettings()
 
@@ -323,6 +330,25 @@ func main() {
 			// defaults. The cost is a still-rendering hidden webview, which
 			// is acceptable for a tray-resident hub.
 			DisabledFeatures: []string{"CalculateNativeWinOcclusion"},
+			// The occlusion feature alone does not stop the renderer from being
+			// backgrounded: a window that sits minimised long enough is still
+			// throttled and can lose its compositor surface. These switches keep
+			// every WebView2 layer (main window, pet, in-app browser) painting in
+			// the background, which is what the tray-resident hub wants, and they
+			// apply to all windows because WebView2 shares one browser
+			// environment.
+			//
+			// The GPU switches are the hardware-acceleration half: some machines
+			// land WebView2 on the software path (blocklisted driver), which is
+			// what makes animations look absent there. Forcing rasterisation and
+			// bypassing the blocklist keeps compositor animations on the GPU; the
+			// page itself still degrades gracefully if a driver genuinely fails.
+			AdditionalBrowserArgs: []string{
+				"--disable-backgrounding-occluded-windows",
+				"--disable-renderer-backgrounding",
+				"--enable-gpu-rasterization",
+				"--ignore-gpu-blocklist",
+			},
 		},
 	})
 	bridge.app = app

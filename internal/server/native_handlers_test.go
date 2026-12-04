@@ -44,6 +44,7 @@ type fakeNative struct {
 	heartbeatCalls     int
 	gotFrameAgeMS      int64
 	gotHidden          bool
+	repaintCalls       int
 }
 
 func (f *fakeNative) PickFolder(_ context.Context, startDir string) (string, bool, error) {
@@ -107,6 +108,7 @@ func (f *fakeNative) Heartbeat(frameAgeMS int64, hidden bool, focused ...bool) {
 	f.gotFrameAgeMS = frameAgeMS
 	f.gotHidden = hidden
 }
+func (f *fakeNative) Repaint() { f.repaintCalls++ }
 
 func TestNativePickFolderNotRegisteredWithoutBridge(t *testing.T) {
 	tmp := t.TempDir()

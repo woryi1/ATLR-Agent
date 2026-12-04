@@ -2126,15 +2126,4 @@ textarea {
   font-size: 12px;
   color: var(--text-tertiary);
 }
-/* The menu's in:/out: transitions are JS-driven, so the reduced-motion switch
-   is handled in JS (duration 0). This block only collapses the CSS half —
-   hover/focus easing and any future keyframes — so nothing keeps moving when
-   the OS asks for stillness. */
-@media (prefers-reduced-motion: reduce) {
-  .menu, .menu *, .skill-menu, .skill-menu * {
-    transition-duration: 0.01ms !important;
-    animation-duration: 0.01ms !important;
-    animation-iteration-count: 1 !important;
-  }
-}
 </style>

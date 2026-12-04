@@ -6,6 +6,7 @@
   import MobileSection from '../settings/MobileSection.svelte'
   import { storageKey } from '../../lib/storageKey'
   import { vizSettings, patchVizSettings } from '../../lib/music'
+  import { niceFont, setNiceFontEnabled } from '../../lib/niceFont'
 
   const FONT_SIZE_KEY = storageKey('fontSize')
   import ProfilesSection from '../settings/ProfilesSection.svelte'
@@ -985,6 +986,31 @@
             </div>
             <Switch checked={$vizSettings.enabled} onchange={(v) => patchVizSettings({ enabled: v })} />
           </div>
+          <!-- 过程树：把工具调用卡片改成带连接线和状态点的嵌套树。 -->
+          <div class="setrow">
+            <div class="seti">
+              <span class="setl">{$t('settings.tree')}</span>
+              <span class="setd">{$t('settings.tree_desc')}</span>
+            </div>
+            <Switch checked={$vizSettings.processTree} onchange={(v) => patchVizSettings({ processTree: v })} />
+          </div>
+          <!-- 好看的字体：宿主下载并缓存，页面下载完成后全局启用。 -->
+          <div class="setrow">
+            <div class="seti">
+              <span class="setl">{$t('settings.nice_font')}</span>
+              <span class="setd">
+                {$t('settings.nice_font_desc')}
+                {#if $niceFont.enabled}
+                  {#if $niceFont.ready} · {$t('settings.nice_font_ready')}
+                  {:else if $niceFont.downloading} · {$t('settings.nice_font_downloading')}
+                  {:else if $niceFont.error} · {$t('settings.nice_font_failed')}
+                  {/if}
+                {/if}
+              </span>
+            </div>
+            <Switch checked={$niceFont.enabled} onchange={(v) => void setNiceFontEnabled(v)} />
+          </div>
+
           {#if $nativeShell}
             <div class="setrow">
               <div class="seti">

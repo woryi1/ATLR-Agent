@@ -122,19 +122,22 @@
     clearCurrent()
   }
 
-  // "Interrupt and add context": the user is NOT picking an option — they want
-  // to stop the turn and write something instead. This used to be "chat about
-  // this", which looked like a plain answer but left the model waiting for a
-  // reply to a question the user had already given up on, and it was easy to
-  // click by accident: it sat right under the options, so a mis-click lost
-  // the turn. Now the button says what it does and does it:
+  // "Chat about this": the user is not picking an option — they want the agent
+  // to stop and wait while they explain. This used to hard-interrupt the turn,
+  // which cut the agent off mid-tool with no explanation and left the turn's
+  // usage/cache accounting short. Instead:
   //   1. answer the pending question so the ask tool closes cleanly,
-  //   2. interrupt the running turn,
+  //   2. deliver an ordinary steer message telling the model to stop now, skip
+  //      any report, and wait for the user,
   //   3. put the caret in the composer so the addition can be typed at once.
+  // The turn stays alive, so the model can acknowledge and the token/cache
+  // figures are recorded normally.
   function clarify() {
     const sid = $activeSessionId
     finish('clarify')
-    if (sid) ws.interrupt(sid)
+    if (sid) {
+      ws.sendMessage(sid, '请立刻停下当前操作，不要写总结或报告，等待我的下一条消息。')
+    }
     requestComposerFocus()
   }
   function reject() { finish('rejected') }

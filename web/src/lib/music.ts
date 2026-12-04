@@ -46,6 +46,16 @@ export interface VizSettings {
   lyricsColor: string
   /** Dynamic capsule at the top of the screen (lyrics + calendar). */
   capsule: boolean
+  /** Capsule lyric area shows the track's video instead of the lyrics. Kept
+   *  across panel close/reopen and app restarts: reopening used to reset it to
+   *  the lyrics while the same song was still playing. */
+  video: boolean
+  /** Render the turn's tool calls as a process tree (connectors + status dots)
+   *  instead of a flat card list. */
+  processTree: boolean
+  /** Tree look: the plugin's default code/function view, classic curves, or a
+   *  quiet rail. */
+  treeStyle: 'code' | 'classic' | 'quiet'
 }
 
 const VIZ_DEFAULTS: VizSettings = {
@@ -58,6 +68,9 @@ const VIZ_DEFAULTS: VizSettings = {
   lyricsSize: 44,
   lyricsColor: '',
   capsule: true,
+  video: false,
+  processTree: true,
+  treeStyle: 'classic',
 }
 
 function loadVizSettings(): VizSettings {
@@ -75,6 +88,10 @@ function loadVizSettings(): VizSettings {
       lyricsSize: Number(parsed.lyricsSize) > 0 ? Math.min(80, Math.max(20, Number(parsed.lyricsSize))) : VIZ_DEFAULTS.lyricsSize,
       lyricsColor: typeof parsed.lyricsColor === 'string' ? parsed.lyricsColor : VIZ_DEFAULTS.lyricsColor,
       capsule: typeof parsed.capsule === 'boolean' ? parsed.capsule : VIZ_DEFAULTS.capsule,
+      video: parsed.video === true,
+      processTree: typeof parsed.processTree === 'boolean' ? parsed.processTree : true,
+      treeStyle: parsed.treeStyle === 'quiet' ? 'quiet'
+        : parsed.treeStyle === 'classic' ? 'classic' : 'code',
     }
   } catch {
     return { ...VIZ_DEFAULTS }

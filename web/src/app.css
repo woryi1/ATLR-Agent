@@ -242,6 +242,22 @@ html, body {
   background: var(--bg-layout);
 }
 
+/* 好看的字体（猫啃珠圆体）：下载完成后前端给 <html> 加 .nice-font。
+   覆盖全局 sans 变量，正文、按钮、表单都跟着换；代码仍用 --font-mono。 */
+html.nice-font {
+  /* !important beats a theme pack's own --font-sans (the packs set it at
+     :root with higher specificity than a plain html.nice-font rule). */
+  --font-sans: 'ATLR Nice', -apple-system, BlinkMacSystemFont, 'SF Pro Text', 'SF Pro Display',
+    'Helvetica Neue', system-ui, 'Segoe UI', 'Microsoft YaHei', sans-serif !important;
+}
+html.nice-font body,
+html.nice-font button,
+html.nice-font input,
+html.nice-font textarea,
+html.nice-font select {
+  font-family: var(--font-sans) !important;
+}
+
 #app { height: 100%; }
 
 summary::-webkit-details-marker { display: none; }
@@ -292,12 +308,9 @@ input, textarea, select {
 .meta-chip { transition: transform var(--motion-fast) var(--ease-out), background-color var(--motion-base) var(--ease-out), border-color var(--motion-base) var(--ease-out), color var(--motion-fast) var(--ease-out); }
 .meta-chip:hover { transform: translateY(-1px); }
 .meta-chip:active { transform: translateY(0) scale(0.98); }
-@media (prefers-reduced-motion: reduce) {
-  button, [role="button"], summary, .menu-item, .row-action, .meta-chip,
-  input, textarea, select { transition: none; }
-  button:active:not(:disabled), [role="button"]:active,
-  .meta-chip:hover, .meta-chip:active { transform: none; }
-}
+/* Motion stays on regardless of the OS "show animations" setting: this build
+   treats its animations as part of the interface, so the
+   prefers-reduced-motion off-switch is deliberately not wired here. */
 
 /* ── Print: the transcript as a paginated document ─────────────────────────────
    Backs the PDF export. The engine does the pagination, font handling and text
@@ -418,20 +431,17 @@ input, textarea, select {
 }
 
 /* ── Global motion polish — small, uniform, cheap. Lifts on interactive
-   elements, a gentle press, and a soft boot fade. Everything respects the
-   user's reduced-motion preference. ── */
+   elements, a gentle press, and a soft boot fade. Always on, by design. ── */
 
-@media (prefers-reduced-motion: no-preference) {
-  button,
-  .pack,
-  .chip,
-  .setrow,
-  .orow {
-    transition: transform 0.12s ease, box-shadow 0.2s ease, background-color 0.15s ease,
-      border-color 0.15s ease, opacity 0.15s ease;
-  }
-  button:active { transform: scale(0.98); }
-
-  /* A whole-app boot fade: one soft fade-in instead of per-panel timers. */
-  #app { animation: octo-fadein 0.3s ease; }
+button,
+.pack,
+.chip,
+.setrow,
+.orow {
+  transition: transform 0.12s ease, box-shadow 0.2s ease, background-color 0.15s ease,
+    border-color 0.15s ease, opacity 0.15s ease;
 }
+button:active { transform: scale(0.98); }
+
+/* A whole-app boot fade: one soft fade-in instead of per-panel timers. */
+#app { animation: octo-fadein 0.3s ease; }

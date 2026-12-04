@@ -10,11 +10,12 @@
   import { get } from 'svelte/store'
   import {
     musicLyrics, musicPosition, musicDuration, musicNow, musicPlaying,
-    toggleMusic, nextMusic, prevMusic, seekMusic, proxyImg, vizSettings,
+    toggleMusic, nextMusic, prevMusic, seekMusic, proxyImg, vizSettings, patchVizSettings,
     pauseMusic, resumeMusic,
   } from '../../lib/music'
+  import { weatherNow, weatherIcon } from '../../lib/weather'
   import { locale, t } from '../../lib/i18n'
-  import { capsuleNotice, clearCapsuleNotice, setActiveSession, view, activeSessionId, sessions, tasks, createNewSession, settingsModalOpen } from '../../lib/stores'
+  import { capsuleNotice, clearCapsuleNotice, setActiveSession, view, activeSessionId, sessions, tasks } from '../../lib/stores'
   import { videoLog } from '../../lib/debugLog'
 
   let open = $state(false)
@@ -23,10 +24,12 @@
   let now = $state(new Date())
   let timer: ReturnType<typeof setTimeout> | null = null
   let rootEl = $state<HTMLElement | null>(null)
-  // Video mode for the lyric area. Off by default; the stream is requested only
-  // when the user switches it on, and released when the panel closes or the
-  // track changes.
-  let showVideo = $state(false)
+  // Video mode for the lyric area. Persisted in vizSettings, not local state:
+  // closing the panel must not silently switch the next open back to the
+  // lyrics while the same song is still playing. The stream itself is still
+  // released when the panel closes (the <video> unmounts with it) and resumes
+  // from the music position when the panel comes back.
+  const showVideo = $derived($vizSettings.video)
   let videoEl = $state<HTMLVideoElement | null>(null)
   let videoError = $state('')
 
@@ -78,7 +81,14 @@
   }))
   const dateLabel = $derived(dateFmt.format(now))
   const clockLabel = $derived(clockFmt.format(now))
-  const collapsedLabel = $derived(currentLine || ($musicNow ? '♪' : dateLabel))
+  // Idle capsule: today's weather when we have it, otherwise the date.
+  const weatherLabel = $derived.by(() => {
+    const w = $weatherNow
+    if (!w?.ok) return ''
+    const place = w.city ? `${w.city} ` : ''
+    return `${place}${Math.round(w.temp)}° ${w.text ?? ''}`.trim()
+  })
+  const collapsedLabel = $derived(currentLine || ($musicNow ? '♪' : (weatherLabel || dateLabel)))
 
   // The session the reminder belongs to, for its subtitle.
   const noticeTitle = $derived((() => {
@@ -101,20 +111,6 @@
   function taskTime(iso: string): string {
     const d = new Date(iso)
     return Number.isNaN(d.getTime()) ? '' : clockFmt.format(d)
-  }
-
-  function goto(target: 'new' | 'tasks' | 'settings'): void {
-    if (target === 'new') {
-      createNewSession()
-      view.set('chat')
-    } else if (target === 'tasks') {
-      view.set('tasks')
-    } else {
-      settingsModalOpen.set(true)
-    }
-    open = false
-    closeVideo()
-    clearTimer()
   }
 
   // Snapshot of the media element for the debug log. Never throws.
@@ -170,7 +166,7 @@
   }
 
   function toggleVideo(): void {
-    showVideo = !showVideo
+    patchVizSettings({ video: !showVideo })
     videoError = ''
     videoLog('video.toggle', {
       show: showVideo,
@@ -312,13 +308,9 @@
   // element is still bound — after the panel unmounts there is nothing left to
   // pause and the browser keeps the download alive until GC.
   $effect.pre(() => {
-    if (!open) untrack(() => {
-      closeVideo()
-      // Leaving the panel exits video mode too. Keeping showVideo true remounted
-      // the player on the next open and started a second audio source over the
-      // music closeVideo had just resumed.
-      showVideo = false
-    })
+    // Leaving the panel releases the decoder, but keeps the mode: the user's
+    // video/lyrics choice belongs to the track, not to this open/close cycle.
+    if (!open) untrack(() => closeVideo())
   })
 
   // A track change follows into the open video. This used to call closeVideo()
@@ -639,6 +631,16 @@
             <div class="reminder-hint">{$t('capsule.click_open')}</div>
           </div>
         {:else}
+        {#if $weatherNow?.ok}
+          <div class="panel-weather">
+            <iconify-icon icon={weatherIcon($weatherNow.code)} width="15" style="color:var(--c)"></iconify-icon>
+            {#if $weatherNow.city}<span class="wx-city">{$weatherNow.city}</span>{/if}
+            <span class="wx-text">{$weatherNow.text}</span>
+            <span class="wx-temp">{Math.round($weatherNow.temp)}°</span>
+            <span class="wx-range">{Math.round($weatherNow.temp_min)}~{Math.round($weatherNow.temp_max)}°</span>
+            <span class="wx-extra">{$weatherNow.humidity}%</span>
+          </div>
+        {/if}
         <div class="panel-cal">
           <div class="cal-head">
             <button type="button" aria-label="previous month" onclick={() => (monthOffset -= 1)}>‹</button>
@@ -660,7 +662,7 @@
           <div class="panel-tasks">
             <div class="tasks-head">{$t('capsule.tasks')}</div>
             {#each todayTasks as task (task.name)}
-              <button type="button" class="task-row" onclick={() => goto('tasks')}>
+              <button type="button" class="task-row" onclick={() => { view.set('tasks'); open = false; clearTimer() }}>
                 <span class="task-dot"></span>
                 <span class="task-name" title={task.name}>{task.name}</span>
                 <span class="task-time">{taskTime(task.nextRun)}</span>
@@ -668,20 +670,6 @@
             {/each}
           </div>
         {/if}
-        <div class="panel-actions">
-          <button type="button" onclick={() => goto('new')}>
-            <iconify-icon icon="lucide:plus" width="13"></iconify-icon>
-            <span>{$t('capsule.new_session')}</span>
-          </button>
-          <button type="button" onclick={() => goto('tasks')}>
-            <iconify-icon icon="lucide:calendar-clock" width="13"></iconify-icon>
-            <span>{$t('capsule.tasks_short')}</span>
-          </button>
-          <button type="button" onclick={() => goto('settings')}>
-            <iconify-icon icon="lucide:settings" width="13"></iconify-icon>
-            <span>{$t('capsule.settings')}</span>
-          </button>
-        </div>
       </div>
     {/if}
   </div>
@@ -1022,31 +1010,30 @@
   .task-dot { width: 5px; height: 5px; border-radius: 50%; background: var(--c); flex: 0 0 auto; }
   .task-name { flex: 1; min-width: 0; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
   .task-time { color: var(--text-tertiary); font-variant-numeric: tabular-nums; }
-  .panel-actions {
-    display: flex;
-    gap: 6px;
-    border-top: 1px solid var(--border-secondary);
-    padding-top: 8px;
-  }
-  .panel-actions button {
-    flex: 1;
+  /* Today's weather, above the calendar. One dense line: icon, city, condition,
+     current temperature, today's range, humidity. */
+  .panel-weather {
     display: flex;
     align-items: center;
-    justify-content: center;
-    gap: 5px;
-    padding: 6px 4px;
-    border: 1px solid var(--border);
-    border-radius: 8px;
-    background: transparent;
-    color: var(--text-secondary);
-    font-family: inherit;
-    font-size: 11.5px;
-    cursor: pointer;
+    flex-wrap: wrap;
+    gap: 7px;
+    padding: 8px 10px;
+    border-radius: 10px;
+    background: color-mix(in srgb, var(--c) 8%, transparent);
+    font-size: 12px;
+    color: var(--text);
   }
-  .panel-actions button:hover { background: var(--hover-neutral); color: var(--text); }
-  @media (prefers-reduced-motion: reduce) {
-    .capsule-panel { animation: none; }
-    .capsule { transition: none; }
-    .capsule-dot.beat { animation: none; }
+  /* Long city names must not push the temperature out of the 380px panel:
+     ellipsize the label side, keep the numbers intact. */
+  .wx-city, .wx-text {
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
   }
+  .wx-city { font-weight: 600; color: var(--text); }
+  .wx-text { color: var(--text-secondary); }
+  .wx-temp { margin-left: auto; font-weight: 700; color: var(--c); font-variant-numeric: tabular-nums; }
+  .wx-range { color: var(--text-tertiary); font-variant-numeric: tabular-nums; }
+  .wx-extra { color: var(--text-tertiary); font-variant-numeric: tabular-nums; }
 </style>

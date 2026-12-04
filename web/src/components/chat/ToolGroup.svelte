@@ -1,6 +1,8 @@
 <script lang="ts">
+  import { tick } from 'svelte'
   import { t, tr } from '../../lib/i18n'
   import { activeSessionId, showToast, agentRunTrails } from '../../lib/stores'
+  import { vizSettings } from '../../lib/music'
   import type { SubAgentState, WorkflowTrailState } from '../../lib/stores'
   import { ws } from '../../lib/ws'
   import * as api from '../../lib/api'
@@ -389,6 +391,9 @@
   // Binding <details open> straight to the default would let every streaming
   // re-render revert a manual collapse of the auto-opened last tool.
   let toolOpen = $state<Record<string, boolean>>({})
+  // Whole-turn fold for the process-tree view: the root line is clickable and
+  // hides every call row under it, the way the plugin's function scope folds.
+  let groupOpen = $state(true)
 
   // The default open state collapses the last card the instant the group stops
   // running (defaultToolOpen is false once streaming ends). Bound straight to
@@ -454,6 +459,220 @@
     return list.map((t: any) => ({ status: t.status ?? 'pending', content: t.content ?? t.text ?? String(t) }))
   }
 
+  // ── Process tree: the plugin's classic curved tree ─────────────────────────
+  // Reference shape (docs/images/tree-classic.png + the restored HTML):
+  //   - a collapsible prose header ("运行了命令，读取了文件");
+  //   - a vertical trunk with circular scope nodes;
+  //   - long bezier branches to a glyph, a serif tool label, then a description;
+  //   - nested calls fan out from their parent node;
+  //   - failures get a red dot glyph and a red pill badge.
+  // One row per call, no cards. Expanding a row reveals the raw output below.
+  const PT_ARG_KEYS: Record<string, string[]> = {
+    read_file: ['path'],
+    write_file: ['path'],
+    edit_file: ['path'],
+    glob: ['pattern', 'path'],
+    grep: ['pattern', 'path'],
+    terminal: ['command'],
+    bash: ['command'],
+    web_fetch: ['url'],
+    web_search: ['query'],
+    sub_agent: ['prompt', 'task'],
+    launch_agent: ['prompt', 'task'],
+    workflow: ['name', 'prompt'],
+    remember: ['content', 'text'],
+    render_ui: ['title'],
+    skill: ['name'],
+  }
+
+  const PT_LABELS: Record<string, string> = {
+    terminal: '命令', bash: '命令', read_file: '读取', write_file: '写入',
+    edit_file: '编辑', glob: '查找', grep: '搜索', web_fetch: '抓取',
+    web_search: '联网', sub_agent: '子代理', launch_agent: '子代理',
+    workflow: '工作流', todo_write: '待办', remember: '记忆',
+    render_ui: '界面', skill: '技能',
+  }
+
+  const PT_GLYPHS: Record<string, string> = {
+    terminal: 'lucide:terminal', bash: 'lucide:terminal',
+    read_file: 'lucide:file-text', write_file: 'lucide:pencil',
+    edit_file: 'lucide:pencil', glob: 'lucide:folder-search',
+    grep: 'lucide:search', web_fetch: 'lucide:globe',
+    web_search: 'lucide:search', sub_agent: 'lucide:code',
+    launch_agent: 'lucide:code', workflow: 'lucide:workflow',
+    todo_write: 'lucide:list-checks', remember: 'lucide:save',
+    render_ui: 'lucide:layout-dashboard', skill: 'lucide:sparkles',
+  }
+
+  function ptLabel(tool: any): string {
+    const known = PT_LABELS[tool?.name]
+    if (known) return known
+    const raw = String(tool?.name || 'Tool')
+    return raw.charAt(0).toUpperCase() + raw.slice(1)
+  }
+
+  function ptGlyph(tool: any): string {
+    return PT_GLYPHS[tool?.name] ?? 'lucide:wrench'
+  }
+
+  function argObject(tool: any): Record<string, any> | null {
+    let a = tool?.args
+    if (typeof a === 'string') {
+      try { a = JSON.parse(a) } catch { return null }
+    }
+    return a && typeof a === 'object' && !Array.isArray(a) ? a : null
+  }
+
+  /** First meaningful argument — the one-line description under the label. */
+  function ptDesc(tool: any): string {
+    const a = argObject(tool)
+    if (!a) return ''
+    const keys = PT_ARG_KEYS[tool.name]
+      ?? Object.keys(a).filter((k) => typeof a[k] === 'string').slice(0, 1)
+    for (const k of keys) {
+      const raw = a[k]
+      if (raw === undefined || raw === null || raw === '') continue
+      let text = typeof raw === 'string' ? raw
+        : Array.isArray(raw) ? `${raw.length} 项`
+          : typeof raw === 'object' ? JSON.stringify(raw) : String(raw)
+      text = text.replace(/\s+/g, ' ').trim()
+      return text.length > 150 ? `${text.slice(0, 150)}…` : text
+    }
+    return ''
+  }
+
+  /** Nested sub-agent step description, from the step's raw input object. */
+  function ptStepDesc(st: any): string {
+    const input = st?.input
+    if (!input || typeof input !== 'object') return ''
+    const keys = PT_ARG_KEYS[st.name]
+      ?? Object.keys(input).filter((k) => typeof input[k] === 'string').slice(0, 1)
+    for (const k of keys) {
+      const raw = input[k]
+      if (raw === undefined || raw === null || raw === '') continue
+      const text = String(raw).replace(/\s+/g, ' ').trim()
+      return text.length > 130 ? `${text.slice(0, 130)}…` : text
+    }
+    return ''
+  }
+
+  /** The header's prose summary, mirroring the plugin's "运行了命令，读取了文件". */
+  function ptSummary(tools: any[]): string {
+    const verbs: string[] = []
+    const add = (v: string) => { if (!verbs.includes(v)) verbs.push(v) }
+    for (const t of tools) {
+      switch (t.name) {
+        case 'terminal': case 'bash': add('运行了命令'); break
+        case 'read_file': case 'glob': case 'grep': add('读取了文件'); break
+        case 'write_file': case 'edit_file': add('修改了文件'); break
+        case 'web_fetch': case 'web_search': add('访问了网页'); break
+        case 'sub_agent': case 'launch_agent': case 'workflow': add('调用了子代理'); break
+        default: add('调用了工具')
+      }
+    }
+    return verbs.join('，') || '调用了工具'
+  }
+
+  /** Red failure pill: the shortest readable reason (e.g. "exit 1"). */
+  function ptBadge(tool: any, fErr: string | null, tErr: string | null): string {
+    const src = tErr || tool?.error || fErr || ''
+    if (!src) return ''
+    const first = String(src).split('\n').map((l: string) => l.trim()).find(Boolean) ?? ''
+    return first.length > 60 ? `${first.slice(0, 60)}…` : first
+  }
+
+  // ── SVG wires ──────────────────────────────────────────────────────────────
+  // The plugin draws its branches as an absolutely-positioned SVG layer sized
+  // to the rows. Measuring live DOM keeps the curves attached while output
+  // panels expand; a ResizeObserver re-runs it on height changes.
+  let procBody = $state<HTMLElement | null>(null)
+  let wiresSvg = $state<SVGSVGElement | null>(null)
+  let wiresFirstDraw = true
+
+  function redrawWires(): void {
+    const body = procBody
+    const canvas = wiresSvg
+    if (!body || !canvas) return
+    const w = body.offsetWidth
+    const h = body.offsetHeight
+    if (w <= 0 || h <= 0) return
+    const NS = 'http://www.w3.org/2000/svg'
+    canvas.setAttribute('viewBox', `0 0 ${w} ${h}`)
+    canvas.setAttribute('width', String(w))
+    canvas.setAttribute('height', String(h))
+    canvas.innerHTML = ''
+    const mk = (tag: string, attrs: Record<string, string | number>) => {
+      const el = document.createElementNS(NS, tag)
+      for (const k in attrs) el.setAttribute(k, String(attrs[k]))
+      canvas.appendChild(el)
+      return el
+    }
+    const TRUNK_X = 10
+    mk('path', { class: 'pt-trunk', d: `M ${TRUNK_X} 3 V ${h - 4}` })
+    const box = body.getBoundingClientRect()
+    const rows = body.querySelectorAll<HTMLElement>('[data-pt-row]')
+    let lastGroupY = 0
+    rows.forEach((row) => {
+      const glyph = row.querySelector<HTMLElement>('.pt-glyph')
+      const rr = row.getBoundingClientRect()
+      const y = rr.top - box.top + rr.height / 2
+      const gx = glyph
+        ? glyph.getBoundingClientRect().left - box.left - 4
+        : TRUNK_X + 40
+      if (row.dataset.ptRow === 'group') {
+        mk('circle', { class: 'pt-node', cx: TRUNK_X, cy: y, r: 3.5 })
+        mk('path', {
+          class: 'pt-branch',
+          d: `M ${TRUNK_X} ${y} C ${TRUNK_X + 16} ${y + 5}, ${Math.max(TRUNK_X + 12, gx - 22)} ${y + 3}, ${gx} ${y}`,
+        })
+        lastGroupY = y
+      } else {
+        const dy = y - lastGroupY
+        mk('path', {
+          class: 'pt-branch',
+          d: `M ${TRUNK_X} ${lastGroupY} C ${TRUNK_X} ${lastGroupY + dy * 0.55}, ${Math.max(TRUNK_X + 10, gx - 30)} ${y - 14}, ${gx} ${y}`,
+        })
+      }
+    })
+    if (wiresFirstDraw) {
+      wiresFirstDraw = false
+      canvas.querySelectorAll('path').forEach((p, i) => {
+        const el = p as SVGPathElement
+        const len = el.getTotalLength()
+        el.style.strokeDasharray = String(len)
+        el.style.strokeDashoffset = String(len)
+        el.style.transition = `stroke-dashoffset .55s ease ${i * 45}ms`
+      })
+      requestAnimationFrame(() => requestAnimationFrame(() => {
+        canvas.querySelectorAll('path').forEach((p) => {
+          (p as SVGPathElement).style.strokeDashoffset = '0'
+        })
+      }))
+    }
+  }
+
+  // Re-draw after any render that can move rows: new tools, folds, expanded
+  // output panels, sub-agent trail updates.
+  $effect(() => {
+    void tools
+    void groupOpen
+    void toolOpen
+    void pinnedIds
+    void sessionTrails
+    void $vizSettings.processTree
+    void tick().then(redrawWires)
+  })
+
+  $effect(() => {
+    const body = procBody
+    if (!body || typeof ResizeObserver === 'undefined') return
+    const ro = new ResizeObserver(() => redrawWires())
+    ro.observe(body)
+    const onResize = () => redrawWires()
+    window.addEventListener('resize', onResize)
+    return () => { ro.disconnect(); window.removeEventListener('resize', onResize) }
+  })
+
   // Long output is NOT truncated: every body renders in full and its container
   // is capped at ~10 lines with a scrollbar (see the max-height rules below).
   // For terminal/bash the scroll starts pinned to the BOTTOM — errors and
@@ -488,22 +707,51 @@
        rebuilt done-but-streaming on reconnect replay — would otherwise show a
        perpetual "running". -->
   {@const anyRunning = tools.some((t) => !t.done && !t.error)}
-  <div class="tool-group">
-    <div class="group-header">
-      <iconify-icon icon="ant-design:tool-outlined" width="14" style="color:var(--text-tertiary)"></iconify-icon>
-      <span class="hdr-label">{$t(tools.length === 1 ? 'tools.n_used_one' : 'tools.n_used').replace('{n}', String(tools.length))}</span>
-      {#if anyRunning}
-        <span style="margin-left:auto;display:flex;align-items:center;gap:5px;font-size:12px;color:var(--blue-6)">
-          <iconify-icon icon="ant-design:loading-outlined" width="13" style="animation:octo-spin 0.8s linear infinite"></iconify-icon>
-          {$t('tools.running')}
-        </span>
-      {:else}
-        {@const elapsed = groupElapsed(tools)}
-        {#if elapsed}<span class="hdr-time mono" style="margin-left:auto">{elapsed}</span>{/if}
-      {/if}
-    </div>
+  {@const groupTime = groupElapsed(tools)}
+  <div class="tool-group" class:pt={$vizSettings.processTree}>
+    {#if $vizSettings.processTree}
+      <!-- The plugin's section header: a prose summary and one fold for the
+           whole turn, not a card title. -->
+      <button
+        type="button"
+        class="pt-head"
+        aria-expanded={groupOpen}
+        onclick={() => { groupOpen = !groupOpen; void tick().then(redrawWires) }}
+      >
+        <iconify-icon
+          icon="lucide:chevron-down"
+          width="15"
+          class="pt-head-chev"
+          class:folded={!groupOpen}
+        ></iconify-icon>
+        <span class="pt-head-text">{ptSummary(tools)}</span>
+        {#if anyRunning}
+          <span class="pt-head-run">运行中…</span>
+        {:else if groupTime}
+          <span class="pt-head-time">{groupTime}</span>
+        {/if}
+      </button>
+    {:else}
+      <div class="group-header">
+        <iconify-icon icon="ant-design:tool-outlined" width="14" style="color:var(--text-tertiary)"></iconify-icon>
+        <span class="hdr-label">{$t(tools.length === 1 ? 'tools.n_used_one' : 'tools.n_used').replace('{n}', String(tools.length))}</span>
+        {#if anyRunning}
+          <span style="margin-left:auto;display:flex;align-items:center;gap:5px;font-size:12px;color:var(--blue-6)">
+            <iconify-icon icon="ant-design:loading-outlined" width="13" style="animation:octo-spin 0.8s linear infinite"></iconify-icon>
+            {$t('tools.running')}
+          </span>
+        {:else if groupTime}
+          <span class="hdr-time mono" style="margin-left:auto">{groupTime}</span>
+        {/if}
+      </div>
+    {/if}
 
-    {#each tools as tool (tool.id)}
+    <div class="pt-shell" class:pt-body={$vizSettings.processTree} class:collapsed={$vizSettings.processTree && !groupOpen} bind:this={procBody}>
+      {#if $vizSettings.processTree}
+        <svg class="pt-wires" bind:this={wiresSvg} aria-hidden="true"></svg>
+      {/if}
+    <div class="tool-list" class:collapsed={$vizSettings.processTree && !groupOpen}>
+    {#each tools as tool, ti (tool.id)}
       {@const meta = toolMeta(tool)}
       {@const todos = todoItems(tool)}
       {@const fErr = fetchError(tool)}
@@ -514,7 +762,39 @@
            ellipsizes it. `title` surfaces the whole thing despite the
            truncation; the header itself is click-to-fold, not selectable. -->
       {@const argText = tool.summary || (tool.args ? argSummary(tool.name, tool.args) : '')}
-      <details open={toolOpenState(toolOpen, tool, lastId, anyRunning) || !!pinnedIds[tool.id]} ontoggle={(e) => onToggle(tool, lastId, anyRunning, (e.currentTarget as HTMLDetailsElement).open)} class="tool-item">
+      {@const rowOpen = toolOpenState(toolOpen, tool, lastId, anyRunning) || !!pinnedIds[tool.id]}
+      {@const desc = ptDesc(tool)}
+      {@const badge = ptBadge(tool, fErr, tErr)}
+      <div
+        class="tool-node"
+        class:run={!tool.done && !tool.error}
+        class:err={!!tool.error || !!tErr}
+        class:warn={!!fErr && !tool.error}
+        class:ok={tool.done && !tool.error && !fErr && !tErr}
+      >
+      <details open={rowOpen} ontoggle={(e) => onToggle(tool, lastId, anyRunning, (e.currentTarget as HTMLDetailsElement).open)} class="tool-item">
+        {#if $vizSettings.processTree}
+          <!-- One classic tree row: glyph · serif label · description · badge.
+               The row is its own disclosure, so the raw output still opens
+               underneath without turning the tree back into cards. -->
+          <summary class="pt-row group" data-pt-row="group" style={`--pti:${ti}`}>
+            <span class="pt-glyph" class:err={!!badge}>
+              {#if badge}
+                <span class="pt-reddot"></span>
+              {:else}
+                <iconify-icon icon={ptGlyph(tool)} width="13"></iconify-icon>
+              {/if}
+            </span>
+            <b class="pt-label">{ptLabel(tool)}</b>
+            <span class="pt-sep">·</span>
+            <span class="pt-desc" title={desc}>{desc}</span>
+            {#if badge}<span class="pt-badge">{badge}</span>{/if}
+            {#if !tool.done && !tool.error}
+              <span class="pt-live"><iconify-icon icon="ant-design:loading-outlined" width="11" style="animation:octo-spin 0.8s linear infinite"></iconify-icon></span>
+            {/if}
+            <iconify-icon icon="lucide:chevron-right" width="12" class="pt-row-chev"></iconify-icon>
+          </summary>
+        {:else}
         <summary class="tool-summary">
           <iconify-icon icon="lucide:chevron-right" width="13" class="chev" style="color:var(--text-tertiary)"></iconify-icon>
           <span class="tool-well" class:accent={tool.name === 'edit_file' || tool.name === 'write_file'}>
@@ -567,6 +847,7 @@
             {/if}
           </span>
         </summary>
+        {/if}
 
         <div class="tool-body"><div class="tool-body-inner">
         {#if cmdText}
@@ -630,9 +911,40 @@
           </div>
         {:else if tool.name === 'sub_agent' && subAgentTrail(tool)}
           {@const trail = subAgentTrail(tool)!}
-          <div class="trail-wrap">
-            <AgentTrail steps={trail.steps} running={trail.status === 'running'} result={trail.result ?? ''} />
-          </div>
+          {#if $vizSettings.processTree}
+            <!-- Nested scope: the sub-agent's own calls fan out from the parent
+                 node, one indent further, exactly like the reference's children. -->
+            <div class="pt-children">
+              {#each trail.steps as st, si}
+                {#if st.kind === 'text'}
+                  <div class="pt-row think" data-pt-row="think" style={`--pti:${si}`}>
+                    <span class="pt-glyph"><iconify-icon icon="lucide:sparkles" width="13"></iconify-icon></span>
+                    <b class="pt-label">Think</b>
+                    <span class="pt-sep">·</span>
+                    <span class="pt-desc">{st.text.replace(/\s+/g, ' ').slice(0, 140)}</span>
+                  </div>
+                {:else}
+                  <div class="pt-row child" data-pt-row="child" style={`--pti:${si}`}>
+                    <span class="pt-glyph" class:err={!!st.error}>
+                      {#if st.error}
+                        <span class="pt-reddot"></span>
+                      {:else}
+                        <iconify-icon icon={ptGlyph(st)} width="13"></iconify-icon>
+                      {/if}
+                    </span>
+                    <b class="pt-label">{ptLabel(st)}</b>
+                    <span class="pt-sep">·</span>
+                    <span class="pt-desc">{ptStepDesc(st)}</span>
+                    {#if st.error}<span class="pt-badge">失败</span>{/if}
+                  </div>
+                {/if}
+              {/each}
+            </div>
+          {:else}
+            <div class="trail-wrap">
+              <AgentTrail steps={trail.steps} running={trail.status === 'running'} result={trail.result ?? ''} />
+            </div>
+          {/if}
         {:else if tool.name === 'workflow' && workflowTrail(tool)}
           {@const wt = workflowTrail(tool)!}
           <div class="trail-wrap">
@@ -755,7 +1067,10 @@
         {/if}
         </div></div>
       </details>
+      </div>
     {/each}
+    </div>
+    </div>
   </div>
 {/if}
 
@@ -763,6 +1078,168 @@
 /* Cards, not rows: each tool is its own bordered card in a column, headed by
    a slim label line (the design's tool-call treatment). */
 .tool-group { display: flex; flex-direction: column; gap: 8px; }
+/* Normal mode: wrappers vanish from layout so the cards keep their column
+   gap. Process-tree mode turns them into gutter + rail rows below. */
+.tool-node { display: contents; }
+.tool-list { display: contents; }
+
+/* ── Process tree: the plugin's classic curved tree ─────────────────────── */
+.tool-group.pt {
+  --pt-surface: var(--bg-container);
+  --pt-line: color-mix(in srgb, var(--text) 22%, transparent);
+  --pt-node: color-mix(in srgb, var(--text) 45%, transparent);
+  gap: 0;
+  /* No panel: the tree sits directly on the transcript, like the reference.
+     The surface colour stays defined only for the SVG node fills. */
+  padding: 0 0 4px;
+  background: transparent;
+}
+/* Section header: prose summary + one fold for the whole turn. */
+.pt-head {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  /* Flush with the assistant text, so the tree reads as part of the answer
+     rather than an inset widget. */
+  padding: 0 4px 0 0;
+  border: 0;
+  background: none;
+  color: var(--text-secondary);
+  font: inherit;
+  font-size: 12.5px;
+  text-align: left;
+  cursor: pointer;
+}
+.pt-head:hover { color: var(--text); }
+.pt-head-chev { flex: 0 0 auto; transition: transform .25s ease; color: var(--text-tertiary); }
+.pt-head-chev.folded { transform: rotate(-90deg); }
+.pt-head-time { margin-left: auto; font-size: 11.5px; color: var(--text-quaternary); font-variant-numeric: tabular-nums; }
+.pt-head-run { color: var(--blue-6); font-size: 11.5px; }
+/* Normal mode leaves the shell out of layout; pt mode is the measured canvas. */
+.pt-shell { display: contents; }
+.pt-shell.pt-body { display: block; position: relative; margin-top: 9px; padding-bottom: 2px; }
+.pt-shell.pt-body.collapsed { margin-top: 0; padding-bottom: 0; min-height: 0; }
+.pt .tool-list { display: flex; flex-direction: column; }
+.pt .tool-list.collapsed { display: none; }
+.pt .tool-node { display: block; }
+.pt .tool-item {
+  position: relative;
+  border: 0;
+  border-radius: 0;
+  background: transparent;
+  box-shadow: none;
+  backdrop-filter: none;
+  overflow: visible;
+  transition: none;
+}
+/* One row per call: glyph · serif label · description · optional badge. */
+.pt .pt-row {
+  position: relative;
+  z-index: 1;
+  display: flex;
+  align-items: center;
+  min-height: 32px;
+  padding: 0 8px 0 0;
+  border-radius: 6px;
+  list-style: none;
+  cursor: pointer;
+  user-select: none;
+  animation: pt-row-in .4s ease both;
+  animation-delay: calc(var(--pti, 0) * 50ms);
+}
+.pt .pt-row::-webkit-details-marker { display: none; }
+.pt .pt-row:hover { background: color-mix(in srgb, var(--text) 4%, transparent); }
+.pt .pt-row.group { padding-left: 40px; }
+.pt .pt-row.child { padding-left: 68px; }
+.pt .pt-row.think { padding-left: 26px; }
+.pt .pt-glyph {
+  flex: 0 0 16px;
+  width: 16px;
+  height: 16px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  color: var(--text-tertiary);
+}
+.pt .pt-glyph.err { color: var(--error); }
+.pt .pt-label {
+  flex: 0 0 auto;
+  margin-left: 7px;
+  /* Inherit the answer's sans stack: the serif label was the biggest visual
+     break between the tree and the AI text around it. */
+  font-family: inherit;
+  font-weight: 600;
+  font-size: 13px;
+  letter-spacing: 0;
+  color: var(--text);
+}
+.pt .pt-sep { flex: 0 0 auto; margin: 0 6px; color: var(--text-quaternary); font-weight: 600; }
+.pt .pt-desc {
+  flex: 0 1 auto;
+  min-width: 0;
+  color: var(--text-tertiary);
+  font-size: 12.5px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.pt .pt-badge {
+  flex: 0 0 auto;
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  margin-left: 12px;
+  padding: 1px 7px;
+  border-radius: 999px;
+  background: color-mix(in srgb, var(--error) 10%, transparent);
+  color: var(--error);
+  font-size: 10.5px;
+  font-weight: 500;
+}
+.pt .pt-badge::before { content: ''; width: 5px; height: 5px; border-radius: 50%; background: var(--error); }
+.pt .pt-reddot {
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  background: var(--error);
+  box-shadow: 0 0 0 3px color-mix(in srgb, var(--error) 7%, transparent);
+}
+.pt .pt-live { display: inline-flex; margin-left: 10px; color: var(--blue-6); }
+.pt .pt-row-chev {
+  flex: 0 0 auto;
+  margin-left: auto;
+  color: var(--text-quaternary);
+  opacity: 0;
+  transition: transform .15s ease, opacity .15s ease;
+}
+.pt .pt-row:hover .pt-row-chev { opacity: .7; }
+.pt .tool-item[open] > .pt-row .pt-row-chev { transform: rotate(90deg); opacity: .7; }
+/* Branches: trunk, circle scope nodes, bezier fan-out. */
+.pt-wires { position: absolute; inset: 0; width: 100%; height: 100%; overflow: visible; pointer-events: none; }
+.pt-wires :global(.pt-trunk) { fill: none; stroke: var(--pt-line); stroke-width: 2; stroke-linecap: round; }
+.pt-wires :global(.pt-branch) { fill: none; stroke: var(--pt-line); stroke-width: 1.6; stroke-linecap: round; }
+.pt-wires :global(.pt-node) { fill: var(--pt-surface); stroke: var(--pt-node); stroke-width: 1.5; }
+/* Expanded output sits under the row, one indent in. */
+.pt .tool-body {
+  margin: 0 6px 6px 70px;
+  padding: 4px 10px 6px;
+  border-left: 1px solid var(--pt-line);
+}
+.pt .tool-body-inner { padding: 0; }
+.pt .pt-children { display: flex; flex-direction: column; }
+/* The children live inside the already-indented output slot, so they start at
+   the slot's edge instead of adding a second indent. */
+.pt .pt-children .pt-row { padding-left: 0; }
+.pt .trail-wrap {
+  margin: 4px 0 4px 68px;
+  padding-left: 10px;
+  border-left: 1px solid var(--pt-line);
+}
+@keyframes pt-row-in {
+  from { opacity: 0; transform: translateY(7px); }
+  to { opacity: 1; transform: none; }
+}
+
 .group-header {
   display: flex; align-items: center; gap: 8px;
   padding: 0 2px;

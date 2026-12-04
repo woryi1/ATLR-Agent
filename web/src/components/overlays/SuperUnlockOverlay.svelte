@@ -273,8 +273,4 @@
     0%, 100% { opacity: 0.35; transform: scale(0.85); }
     50%      { opacity: 1;    transform: scale(1.15); }
   }
-  @media (prefers-reduced-motion: reduce) {
-    .super-unlock-poster { animation: none; }
-    .super-unlock-dot { animation: none; }
-  }
 </style>

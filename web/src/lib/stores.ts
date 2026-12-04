@@ -978,23 +978,64 @@ export function updateToolResult(sessionId: string, toolId: string | undefined, 
 // `yes`) would grow this array for as long as the command keeps streaming.
 const MAX_LIVE_STDOUT_LINES = 200
 
+// A chatty command emits tool_stdout frames far faster than the screen can
+// show them. Applying each one immediately turns into a store update (and a
+// Svelte render pass) per frame, which is what made the window feel wedged
+// while the agent ran a command. Buffer the frames and flush once per animation
+// frame instead: the visible result is the same, the main thread stops
+// re-rendering dozens of times per vsync.
+let stdoutBuf: { sessionId: string; toolId: string | undefined; lines: string[] }[] = []
+let stdoutFlush: number | null = null
+
+function flushToolStdout(): void {
+  stdoutFlush = null
+  const batch = stdoutBuf
+  stdoutBuf = []
+  if (batch.length === 0) return
+  chatMessages.update(m => {
+    // Merge per session so one frame is one store update per session, not per
+    // incoming line.
+    const bySession = new Map<string, { sessionId: string; toolId: string | undefined; lines: string[] }[]>()
+    for (const b of batch) {
+      const list = bySession.get(b.sessionId) ?? []
+      list.push(b)
+      bySession.set(b.sessionId, list)
+    }
+    let next = m
+    for (const [sessionId, items] of bySession) {
+      const msgs = [...(next[sessionId] || [])]
+      const lastGroup = msgs.findLastIndex((x: any) => x.type === 'tool_group')
+      if (lastGroup >= 0) {
+        const tools = [...msgs[lastGroup].tools]
+        for (const item of items) {
+          const idx = pickToolIndex(tools, item.toolId)
+          if (idx < 0) continue
+          const merged = [...(tools[idx].stdout ?? []), ...item.lines]
+          const capped = merged.length > MAX_LIVE_STDOUT_LINES
+            ? merged.slice(merged.length - MAX_LIVE_STDOUT_LINES)
+            : merged
+          tools[idx] = { ...tools[idx], stdout: capped }
+        }
+        msgs[lastGroup] = { ...msgs[lastGroup], tools }
+      }
+      next = { ...next, [sessionId]: msgs }
+    }
+    return next
+  })
+}
+
 export function appendToolStdout(sessionId: string, toolId: string | undefined, lines: string[]) {
   if (!lines || lines.length === 0) return
-  chatMessages.update(m => {
-    const msgs = [...(m[sessionId] || [])]
-    const lastGroup = msgs.findLastIndex((x: any) => x.type === 'tool_group')
-    if (lastGroup >= 0) {
-      const tools = [...msgs[lastGroup].tools]
-      const idx = pickToolIndex(tools, toolId)
-      if (idx >= 0) {
-        const merged = [...(tools[idx].stdout ?? []), ...lines]
-        const capped = merged.length > MAX_LIVE_STDOUT_LINES ? merged.slice(merged.length - MAX_LIVE_STDOUT_LINES) : merged
-        tools[idx] = { ...tools[idx], stdout: capped }
-      }
-      msgs[lastGroup] = { ...msgs[lastGroup], tools }
-    }
-    return { ...m, [sessionId]: msgs }
-  })
+  stdoutBuf.push({ sessionId, toolId, lines })
+  // A hidden page doesn't run rAF, and a command is exactly the thing that keeps
+  // streaming while hidden. Bound the buffer and fall back to a timer there so
+  // it neither grows forever nor stalls until the window returns.
+  if (stdoutBuf.length > 400) stdoutBuf = stdoutBuf.slice(stdoutBuf.length - 400)
+  if (stdoutFlush !== null) return
+  const hidden = typeof document !== 'undefined' && document.hidden
+  stdoutFlush = typeof requestAnimationFrame === 'function' && !hidden
+    ? requestAnimationFrame(flushToolStdout)
+    : (setTimeout(flushToolStdout, 16) as unknown as number)
 }
 
 export function setToolError(sessionId: string, toolId: string | undefined, error: string, endedAt?: number) {

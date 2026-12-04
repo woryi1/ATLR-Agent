@@ -127,12 +127,13 @@
     clear(sid)
   }
 
-  // "Interrupt and add context" (see the desktop picker for the reasoning):
-  // close the pending question, stop the running turn, and leave the caret
-  // where the addition can be typed.
+  // "Chat about this" (same policy as the desktop picker): close the pending
+  // question, then send a steer telling the model to stop now and wait instead
+  // of hard-interrupting the turn. The turn stays alive, so the agent can
+  // acknowledge and the turn's usage/cache accounting is not cut short.
   function clarify(sid: string) {
     finish(sid, 'clarify')
-    ws.interrupt(sid)
+    ws.sendMessage(sid, '请立刻停下当前操作，不要写总结或报告，等待我的下一条消息。')
     requestComposerFocus()
   }
 </script>

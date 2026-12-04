@@ -63,20 +63,54 @@ export function startNativeHeartbeat(): () => void {
     sampleFrame() // ask for the frame the NEXT beat will report on
   }
 
-  // Focus and becoming-visible beat immediately: the shell shows the window and
-  // wants prompt evidence, and this is also when a frame becomes possible again.
-  const onVisible = () => {
-    if (!document.hidden) beat()
+  // A WebView2 that comes back from a long minimise can resume with a live page
+  // and a dead compositor surface — the black-window report. Ask the shell to
+  // nudge the surface (a 1px resize and restore) before the frame evidence has
+  // a chance to look like the black signature; this keeps the DOM, scroll
+  // position and playback state that a window revive would throw away. Also
+  // force a local style/composite pass, which is enough when only the renderer
+  // stalled. Throttled: visibilitychange can fire several times in a burst.
+  let lastRepaint = 0
+  const forceRepaint = () => {
+    const now = performance.now()
+    if (now - lastRepaint < 1000) return
+    lastRepaint = now
+    try {
+      const el = document.documentElement
+      const prev = el.style.transform
+      el.style.transform = 'translateZ(0)'
+      void el.offsetHeight
+      el.style.transform = prev
+      window.dispatchEvent(new Event('resize'))
+    } catch { /* ignore */ }
+    void request<{ ok: boolean }>('/api/native/repaint', { method: 'POST' }).catch(() => {})
   }
+
+  // Becoming visible is the one transition that needs both signals: a prompt
+  // beat for the shell, and a surface nudge for the compositor that may have
+  // gone stale while the window was minimised. Focus alone must NOT resize the
+  // window — clicking back into a healthy window should be a no-op.
+  let wasHidden = typeof document !== 'undefined' && document.hidden
+  const onVisible = () => {
+    const hidden = document.hidden
+    if (!hidden) {
+      beat()
+      // Only a real hidden→visible transition needs the surface nudge; a
+      // visible→visible event is just the shell's evidence.
+      if (wasHidden) forceRepaint()
+    }
+    wasHidden = hidden
+  }
+  const onFocus = () => beat()
   const timer = setInterval(beat, BEAT_MS)
-  window.addEventListener('focus', beat)
+  window.addEventListener('focus', onFocus)
   document.addEventListener('visibilitychange', onVisible)
   beat()
 
   return () => {
     clearInterval(timer)
     if (pendingRaf) cancelAnimationFrame(pendingRaf)
-    window.removeEventListener('focus', beat)
+    window.removeEventListener('focus', onFocus)
     document.removeEventListener('visibilitychange', onVisible)
   }
 }

@@ -438,8 +438,4 @@
 .rf:hover:not(:disabled) { color: var(--text); background: var(--row-hover); }
 .rf:disabled { cursor: default; opacity: 0.45; }
 /* The breathing glow is decoration; drop it when motion is unwelcome. */
-@media (prefers-reduced-motion: reduce) {
-  .super { transition-duration: 0.01ms !important; animation: none !important; }
-  .super.on { animation: none !important; }
-}
 </style>
