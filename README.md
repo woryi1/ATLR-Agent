@@ -1,23 +1,34 @@
+<div align="center">
+
+![ATLR-Agent](landing/og-image.png)
+
 # ATLR-Agent
 
-A Windows desktop AI agent, rebuilt from [Octo](https://github.com/open-octo/octo-agent) (MIT). This repository is the author's own build: same agent core, different packaging, UI details and data layout.
+**Lightweight & fast Windows desktop AI agent — one EXE, no install, everything stays on your machine.**
 
-简体中文见 **[README_CN.md](README_CN.md)**.
+[![Release][release-shield]][releases] [![Downloads][downloads-shield]][releases] [![License: MIT][license-shield]][license] [![Platform][platform-shield]](#download) [![Go][go-shield]](https://go.dev)
+
+**[Website](https://octo-agent.dev)** · [Releases][releases] · [简体中文](README_CN.md)
+
+</div>
 
 > **Notice:** developed with heavy AI assistance. Bundled artwork and music belong to their original owners (music is streamed from Bilibili) — see [NOTICE.md](NOTICE.md).
 >
 > **Platform support:** Windows only — the portable single EXE and the per-user installer. The macOS and Linux packaging under `packaging/` and `scripts/` is kept for reference; it is not built or tested here, so adapt it yourself if you need those builds.
 
-## What it is
+## The agent at a glance
 
-- One self-contained EXE for Windows x64 — no Node, Python or Ruby; on first launch it creates `Data/` next to itself.
-- Native desktop shell (Wails) with the web UI bundled and ripgrep embedded, so a clean machine needs nothing else.
-- Works with any OpenAI- or Anthropic-compatible endpoint; the server and your data stay on your machine.
-- Everything the upstream agent ships: TUI, CLI, web UI, skills, MCP servers, sub-agents, memory, browser automation, IM channels — plus a Bilibili music player and encrypted data backup/restore in this build.
+![ATLR-Agent interface](landing/octo-intro-en-poster.jpg)
+
+Everything the upstream Octo agent ships — TUI, CLI, web UI, skills, MCP servers, sub-agents, memory, **browser automation**, IM channels — plus, in this build: a Bilibili music player and encrypted data backup/restore.
+
+- **One self-contained EXE** for Windows x64 — no Node, Python or Ruby; on first launch it creates `Data/` next to itself.
+- **Native desktop shell** (Wails) with the web UI bundled and ripgrep embedded, so a clean machine needs nothing else.
+- **Bring your own model** — works with any OpenAI- or Anthropic-compatible endpoint; the server and your data stay on your machine.
 
 ## Download
 
-Grab either file from the latest release:
+Grab either file from the [latest release][releases]:
 
 | File | What it is |
 | --- | --- |
@@ -47,3 +58,11 @@ Based on [Octo](https://github.com/open-octo/octo-agent), MIT licensed. Code in 
 ## Contact
 
 Bilibili: [woryi](https://space.bilibili.com/3493283561095240) (DM preferred) · Email: 13243355121@163.com
+
+[releases]: https://github.com/woryi1/ATLR-Agent/releases/latest
+[license]: LICENSE.txt
+[release-shield]: https://img.shields.io/github/v/release/woryi1/ATLR-Agent?color=2ea043&label=release
+[downloads-shield]: https://img.shields.io/github/downloads/woryi1/ATLR-Agent/total?label=downloads
+[license-shield]: https://img.shields.io/badge/license-MIT-6082d0
+[platform-shield]: https://img.shields.io/badge/platform-Windows%20x64-0078d7
+[go-shield]: https://img.shields.io/badge/Go-1.25%2B-00add8
