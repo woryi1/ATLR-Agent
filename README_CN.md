@@ -1,49 +1,68 @@
+<div align="center">
+
+![ATLR-Agent](landing/og-image.png)
+
 # ATLR-Agent
 
-基于 [Octo](https://github.com/open-octo/octo-agent)（MIT）重新编译的 Windows 桌面端 AI Agent。本仓库是作者自己的构建：沿用上游的 Agent 内核，打包方式、界面细节与数据目录布局由本项目维护。
+**轻量、快速的 Windows 桌面 AI Agent —— 单个 EXE、免安装、数据全部留在本机。**
 
-English: **[README.md](README.md)**。
+[![Release][release-shield]][releases] [![Downloads][downloads-shield]][releases] [![License: MIT][license-shield]][license] [![Platform][platform-shield]](#下载) [![Go][go-shield]](https://go.dev)
+
+**[官网](https://octo-agent.dev)** · [发布页][releases] · [English](README.md)
+
+</div>
 
 > **声明**：本项目在开发过程中大量使用 AI 辅助。内置的美术素材与音乐版权归原作者所有（音乐来自哔哩哔哩），详见 [NOTICE.md](NOTICE.md)。
 >
-> **平台支持**：只维护 Windows —— 单文件便携 EXE 与按用户安装的 SET 版。`packaging/` 与 `scripts/` 下的 macOS、Linux 打包脚本仅为参考保留，本仓库不构建、不测试；需要请自行适配。
+> **平台支持**：仅 Windows —— 便携单 EXE 与按用户安装的安装包。`packaging/` 与 `scripts/` 下的 macOS / Linux 打包仅作参考保留，本仓库不构建也不测试，如有需要请自行适配。
 
-## 这是什么
+## 一眼认识这个 Agent
 
-- Windows x64 单文件 EXE，无需 Node / Python / Ruby；首次启动会在 EXE 旁创建 `Data/`。
-- Wails 原生桌面壳，Web UI 与 ripgrep 全部内嵌，干净机器上不需要任何额外依赖。
-- 接入任意 OpenAI / Anthropic 兼容端点；服务与数据都留在本机。
-- 上游能力齐全：TUI、CLI、Web UI、技能、MCP、子智能体、记忆、浏览器自动化、IM 频道；本构建另有 B 站音乐播放器与加密数据备份/恢复。
+![ATLR-Agent 界面](landing/octo-intro-poster.jpg)
+
+上游 Octo Agent 的全部能力 —— TUI、CLI、Web UI、技能、MCP 服务器、子代理、记忆、**浏览器自动化**、IM 通道 —— 外加本构建独有的：哔哩哔哩音乐播放器与加密数据备份/恢复。
+
+- **单个自包含 EXE**（Windows x64）—— 无需 Node / Python / Ruby，首次运行会在旁边创建 `Data/`。
+- **原生桌面壳**（Wails）：Web UI 已内置打包，ripgrep 已嵌入，干净的电脑什么都不用再装。
+- **自带模型接入**：兼容任意 OpenAI / Anthropic 协议端点，服务器和数据都在你自己的机器上。
 
 ## 下载
 
-从最新 Release 任选一个：
+从[最新版本][releases]任选其一：
 
-| 文件 | 用途 |
+| 文件 | 说明 |
 | --- | --- |
-| `ATLR-Agent.exe` | 单文件便携版，双击即用，`Data/` 生成在同目录。 |
-| `ATLR-Agent-Setup-<版本>.exe` | 按当前用户安装（无需管理员），带开始菜单入口与卸载程序；卸载不删除 `Data/`。 |
+| `ATLR-Agent.exe` | 便携单 EXE，双击即用，`Data/` 创建在旁。 |
+| `ATLR-Agent-Setup-<version>.exe` | 按用户安装（无需管理员权限），写入开始菜单并可卸载；卸载保留 `Data/`。 |
 
-两个文件旁都附有 SHA-256 校验文件。安装包未做代码签名，首次运行可能触发 SmartScreen 提示。
+两个文件旁均发布 SHA-256。安装包未做代码签名，首次运行 Windows SmartScreen 可能弹出提示。
 
 ## 从源码构建
 
-需要 Go 1.25+、Node 22（构建 Web UI），仅打安装包时需要 Inno Setup 6。
+需要 Go 1.25+、Node 22（构建 Web UI），安装包装机需要 Inno Setup 6。
 
 ```bash
 make build                                  # CLI：./octo
-scripts/build-desktop-windows.ps1           # 便携单文件 -> dist/portable/
-scripts/build-setup-windows.ps1             # 安装版 SET -> dist/portable/
+scripts/build-desktop-windows.ps1           # 便携单 EXE -> dist/portable/
+scripts/build-setup-windows.ps1             # 安装包(SET) -> dist/portable/
 ```
 
-## 数据目录
+## 数据布局
 
-`Data/` 分为 `User/`、`Records/`、`Tools/`、`Work/`、`Cache/` 五个区，所以「该备份什么」「什么能删」是目录名而不是一串文件名。设置 → 数据管理 可导出加密的 `.atlrbak` 包，之后拖回来即可恢复。
+`Data/` 分为 `User/`、`Records/`、`Tools/`、`Work/`、`Cache/`，"该备份什么、能删什么"直接是文件夹名。设置 → 数据管理 可导出加密的 `.atlrbak` 备份包并随时恢复。
 
-## 上游与协议
+## 上游与许可
 
-基于 [Octo](https://github.com/open-octo/octo-agent)，MIT 协议。本仓库代码同样为 MIT（见 [LICENSE.txt](LICENSE.txt)）；内置美术素材、启动动画素材与音乐/歌词**不在** MIT 范围内，版权归各自作者，归属说明见 [NOTICE.md](NOTICE.md)。
+基于 MIT 许可的 [Octo](https://github.com/open-octo/octo-agent) 重新构建。本仓库代码为 MIT（见 [LICENSE.txt](LICENSE.txt)）；内置美术、开机动画素材与音乐/歌词**不属于** MIT —— 版权归各自所有者，署名见 [NOTICE.md](NOTICE.md)。
 
 ## 联系
 
-B 站：[woryi](https://space.bilibili.com/3493283561095240)（推荐私信） · 邮箱：13243355121@163.com
+哔哩哔哩：[woryi](https://space.bilibili.com/3493283561095240)（优先私信）· 邮箱：13243355121@163.com
+
+[releases]: https://github.com/woryi1/ATLR-Agent/releases/latest
+[license]: LICENSE.txt
+[release-shield]: https://img.shields.io/github/v/release/woryi1/ATLR-Agent?color=2ea043&label=release
+[downloads-shield]: https://img.shields.io/github/downloads/woryi1/ATLR-Agent/total?label=downloads
+[license-shield]: https://img.shields.io/badge/license-MIT-6082d0
+[platform-shield]: https://img.shields.io/badge/platform-Windows%20x64-0078d7
+[go-shield]: https://img.shields.io/badge/Go-1.25%2B-00add8
