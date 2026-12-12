@@ -1,6 +1,6 @@
 <div align="center">
 
-<img src="landing/icon-256.png" width="96" height="96" alt="ATLR-Agent">
+<img src="https://raw.githubusercontent.com/woryi1/ATLR-Agent/main/landing/icon-256.png" width="96" height="96" alt="ATLR-Agent">
 
 # ATLR-Agent
 
@@ -28,11 +28,11 @@ The base is the MIT-licensed [Octo](https://github.com/open-octo/octo-agent). Th
 
 ## The interface
 
-<video src="landing/atlr-demo.mp4" poster="landing/atlr-ui.jpg" controls width="100%"></video>
+<video src="https://gitee.com/woryi2/ATLR-Agent/raw/main/landing/atlr-demo.mp4" poster="https://gitee.com/woryi2/ATLR-Agent/raw/main/landing/atlr-ui.jpg" controls width="100%"></video>
 
 ![ATLR-Agent demo](landing/atlr-demo.gif)
 
-Sessions and entry points on the left (new chat / scheduled tasks / light apps / more), the conversation in the middle, and a background you can switch between a still image, the animated wallpaper or your own picture. The bottom row keeps the model, read-aloud toggle, cache, context usage and permission mode visible. This is a real screen recording with no touch-ups. GitHub does not allow embedded video in READMEs, so what renders there is the silent clip above; [open the original with sound](landing/atlr-demo.mp4).
+Sessions and entry points on the left (new chat / scheduled tasks / light apps / more), the conversation in the middle, and a background you can switch between a still image, the animated wallpaper or your own picture. The bottom row keeps the model, read-aloud toggle, cache, context usage and permission mode visible. Recorded on a real machine, no touch-ups. The full version has sound: [landing/atlr-demo.mp4](landing/atlr-demo.mp4). (GitHub does not allow embedded video in READMEs, so only the silent clip above renders there.)
 
 ## What it does
 

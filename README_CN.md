@@ -1,6 +1,6 @@
 <div align="center">
 
-<img src="landing/icon-256.png" width="96" height="96" alt="ATLR-Agent">
+<img src="https://raw.githubusercontent.com/woryi1/ATLR-Agent/main/landing/icon-256.png" width="96" height="96" alt="ATLR-Agent">
 
 # ATLR-Agent
 
@@ -28,11 +28,11 @@ ATLR-Agent 是一个 Windows 桌面 AI Agent。双击一个 EXE 就能用，不�
 
 ## 界面
 
-<video src="landing/atlr-demo.mp4" poster="landing/atlr-ui.jpg" controls width="100%"></video>
+<video src="https://gitee.com/woryi2/ATLR-Agent/raw/main/landing/atlr-demo.mp4" poster="https://gitee.com/woryi2/ATLR-Agent/raw/main/landing/atlr-ui.jpg" controls width="100%"></video>
 
 ![ATLR-Agent 演示动图](landing/atlr-demo.gif)
 
-左边是会话和功能区（新建会话 / 定时任务 / 轻应用 / 更多），中间是对话区，背景可以换成静态图片、动态壁纸或者自己的图。底部一行常驻模型名、朗读开关、缓存、上下文占用和权限模式。上面是实机录屏，没有美化。Gitee 上可以直接播放带声音的版本；GitHub 的 README 不支持内嵌视频，所以那边显示的是上面这段无声动图，[点这里看有声原片](landing/atlr-demo.mp4)。
+左边是会话和功能区（新建会话 / 定时任务 / 轻应用 / 更多），中间是对话区，背景可以换成静态图片、动态壁纸或者自己的图。底部一行常驻模型名、朗读开关、缓存、上下文占用和权限模式。上面是实机录屏，没有美化。完整版带声音，可以直接打开：[landing/atlr-demo.mp4](landing/atlr-demo.mp4)。（GitHub 的 README 不支持内嵌视频，那边只会显示这段无声动图。）
 
 ## 主要能力
 
