@@ -6,12 +6,14 @@ ATLR-Agent · 维护者：**woryi** · 许可：**MIT**
 
 ## 0. 当前状态（先看这里）
 
-本项目**仍在赶工中**。加急上线导致两件事没做完：
+本版本已经可以正常使用：日常使用、便携使用都没有问题，功能仍在持续更新。
 
-1. **素材来源没有逐一登记。** 壁纸、插图、启动动画的部分画面、演示视频里的素材，来源包括互联网、朋友提供、以及从上游项目改编；很多已经说不清最初出处，本节只能给出范围，给不出完整清单。
+还有两处在补：
+
+1. **素材来源没有逐一登记。** 壁纸、插图、启动动画的部分画面、演示视频里的素材，来源包括互联网、朋友提供、以及从上游项目改编；有些已经说不清最初出处，本节只能给出范围，给不出完整清单。
 2. **MIT 的标注不完整。** `LICENSE.txt` 的 MIT 覆盖代码，但仓库里并非每一处素材都标了「不属于 MIT」。这一点会逐步补全。
 
-后续会一项项补齐署名与协议说明。在那之前，如果你是权利人且不希望某素材出现在这里，请联系第 6 节，我会直接移除。**问题、纠错、改进都欢迎提 PR / Issue。**
+署名与协议说明会一项项补齐。如果你是权利人且不希望某素材出现在这里，请联系第 6 节，我会直接移除。问题、纠错、改进都欢迎提 PR / Issue。
 
 ---
 
@@ -83,6 +85,6 @@ ATLR-Agent · 维护者：**woryi** · 许可：**MIT**
 
 ATLR-Agent is a rebuild of the MIT-licensed **Octo** project, maintained by **woryi**. It is developed with heavy **AI assistance**; every AI-produced change is reviewed and tested by a human, but no warranty is given.
 
-The project is **still being finished in a rush**, which left two gaps: asset provenance was never logged item by item, and the MIT notice is not repeated on every asset. Some bundled art (wallpapers, startup animation, the demo video, the app icon) comes from the internet or from user-supplied material and remains the property of its authors; **many original sources are no longer traceable**. Music and lyrics are streamed from **Bilibili** and belong to Bilibili and the respective rights holders; this project only plays them locally and claims no ownership.
+This build is ready to use; features are still being added. Two gaps remain: asset provenance was never logged item by item, and the MIT notice is not repeated on every asset. Some bundled art (wallpapers, startup animation, the demo video, the app icon) comes from the internet or from user-supplied material and remains the property of its authors; **many original sources are no longer traceable**. Music and lyrics are streamed from **Bilibili** and belong to Bilibili and the respective rights holders; this project only plays them locally and claims no ownership.
 
 Attribution and license notes will be filled in step by step. PRs and Issues are welcome. If you own any bundled asset and want it removed, contact **woryi on Bilibili (preferred)** or by email at **13243355121@163.com** and it will be taken down.

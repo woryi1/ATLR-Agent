@@ -1,66 +1,67 @@
 <div align="center">
 
-![ATLR-Agent interface](landing/atlr-ui.jpg)
+<img src="landing/icon-256.png" width="96" height="96" alt="ATLR-Agent">
 
 # ATLR-Agent
 
-**A Windows desktop AI agent in a single EXE — chats, actually does things, runs its own schedule, and keeps every byte on your machine.**
+**A Windows desktop AI agent in one EXE. It chats, it does things, and it can work on a schedule; your data stays on your machine.**
 
 [![Release][release-shield]][releases] [![Downloads][downloads-shield]][releases] [![License: MIT][license-shield]][license] [![Platform][platform-shield]](#download) [![Go][go-shield]](https://go.dev)
 
-[Demo video](landing/atlr-demo.mp4) · [Releases][releases] · [简体中文](README_CN.md)
+[Download][releases] · [Demo video](landing/atlr-demo.mp4) · [简体中文](README_CN.md)
 
 </div>
 
-> **About the assets and the license — please read this first**
+> **Status:** this build is usable as it stands. Chat, files and shell, browser automation, scheduled tasks, light apps, music, voice, and backup/restore all work, and the portable EXE runs from a USB stick on another machine. Features are still being added, so APIs and UI may change.
 >
-> This project was put together in a hurry. A fair share of the artwork here — wallpapers, illustrations, boot animation, demo video, music and lyrics — **comes from the internet or from friends**, and under deadline pressure **the sources were not tracked one by one**. The `MIT` license is likewise **not annotated cleanly everywhere**.
+> **Assets and license:** some of the artwork comes from the internet or from friends and was not itemised source by source; `MIT` covers the code only, not those assets. Attribution and license notes will keep being filled in. If your work is used here and you would rather it were not, contact the address at the bottom and it will be removed.
 >
-> That is not an attempt to hide anything; it simply is not finished. Attribution, source notes and the license text will be filled in **step by step** — the project is still being rushed forward.
->
-> If you own any of these assets and would rather not see it here, contact the address in [Contact](#contact) and it will be removed, no questions asked.
->
-> Bugs, fixes, asset corrections — **PRs and Issues are welcome, send them freely.** Hope you enjoy using it.
+> Bug reports, fixes and asset corrections are welcome as PRs or Issues.
 
 ## What this is
 
-ATLR-Agent is a Windows desktop AI agent. Double-click one EXE; no Node, no Python, no runtime. Model chat, tool use, file and browser control, skills, scheduled jobs and light apps all live in a single window, and your data and API keys stay on your own machine.
+ATLR-Agent is a Windows desktop AI agent. Double-click one EXE and it runs; no Node, no Python, no other runtime. Model chat, tool use, file and browser control, skills, scheduled tasks and light apps all live in the same window, and your data and API keys stay on your own machine.
 
-The difference from "an AI in a browser tab" is that it **can actually operate the computer**: read and write files, run commands, drive a browser, take screenshots, and start jobs on a timer — not just reply with text.
+What separates it from an AI in a browser tab is that it operates the computer: reading and writing files, running commands, driving a browser, taking screenshots, and starting jobs on a schedule.
 
-It is not written from scratch. The base is the MIT-licensed [Octo](https://github.com/open-octo/octo-agent); this repository is a heavily modified desktop distribution on top of it — different release shape, a native desktop shell, music and voice, wallpapers and light apps, and a pile of upstream bugs fixed along the way.
+The base is the MIT-licensed [Octo](https://github.com/open-octo/octo-agent). This repository is a desktop distribution built on it: a different release shape, a native desktop shell, music and voice, wallpapers and light apps, plus a number of upstream issues fixed along the way.
 
 ## The interface
 
-Sessions and entry points on the left (**New chat / Scheduled tasks / Light apps / More**), the conversation in the middle, a static or animated wallpaper behind the whole app, and a permanent status row at the bottom with the model, read-aloud toggle, cache, context usage and permission mode. Both this picture and the [demo video](landing/atlr-demo.mp4) are real screen recordings — no mockup.
+<video src="landing/atlr-demo.mp4" poster="landing/atlr-ui.jpg" controls width="100%"></video>
 
-## What it can do
+![ATLR-Agent demo](landing/atlr-demo.gif)
 
-### The conversation
+Sessions and entry points on the left (new chat / scheduled tasks / light apps / more), the conversation in the middle, and a background you can switch between a still image, the animated wallpaper or your own picture. The bottom row keeps the model, read-aloud toggle, cache, context usage and permission mode visible. This is a real screen recording with no touch-ups. GitHub does not allow embedded video in READMEs, so what renders there is the silent clip above; [open the original with sound](landing/atlr-demo.mp4).
 
-- **Streaming chat with a visible reasoning trace**, at a configurable effort level, collapsible whenever you want it out of the way.
-- **Tool-call tree** — every call drawn as a collapsible tree with status and timing, so you can see what it actually did instead of guessing.
-- **Permission modes** — ask before touching files or running commands, or let it run unattended.
-- **Any model, any endpoint** — OpenAI- or Anthropic-compatible, switchable per chat; per-model **RPM limits** and per-model capability switches.
-- **Session management** — pin, archive, group by project; long chats compact their own context instead of falling over.
+## What it does
 
-### Actually doing things
+### Chat
 
-- **Files and shell** — read, write, search, bulk edit; ripgrep is embedded in the EXE, so a clean machine needs nothing installed.
-- **Browser automation** — open pages, click, fill forms, screenshot, record a flow and replay it.
-- **Skills** — built-in set (code review, slides, images, documents, research…) plus your own.
-- **MCP servers**, **sub-agents**, **memory** across sessions, and **IM channels** so you can hand work to the same agent from your phone.
+- Streaming replies with a visible reasoning trace, collapsible, at an adjustable effort level.
+- Each turn's tool calls render as a collapsible tree with status and timing, so you can see what happened rather than guess.
+- Permission modes: ask before editing files or running commands, or let it work unattended.
+- Any OpenAI- or Anthropic-compatible endpoint, switchable per chat; per-model RPM limits and per-model capability switches.
+- Sessions can be pinned, archived or grouped by project; long chats compact their own context.
 
-### Desktop-only extras
+### Doing things
 
-- **Scheduled tasks** — let it work on a timetable (a morning file sweep, a recurring data pull) in its own session, with results you can read afterwards.
-- **Light apps** — ask for a small tool in chat (counter, checklist, board); it comes back as a clickable card, no separate project.
-- **Wallpapers and looks** — the default is the animated "glavo" wallpaper (artwork by glavo), and you can swap it for a still image or your own; theme palettes and a daily quote come with it.
-- **Music player** — Bilibili playback with a waveform; CDN candidates are raced instead of retried in order, so one slow node cannot stall a track.
-- **Voice** — read a single reply aloud or stop it, or enable auto-read per chat; voice and speed remembered per chat. TTS works with DeepSeek, MiniMax and any OpenAI-compatible endpoint.
-- **Cloud tools** — search, page fetch, document parsing, OCR and speech synthesis, auto-detected from the endpoints you already configured, switchable globally or per model.
-- **Backup** — export an encrypted `.atlrbak` package and restore it on another machine.
-- **Portable layout** — `Data/` sits next to the EXE; copy the folder to a USB stick and it travels with you.
+- Files and shell: read, write, search, bulk edit. ripgrep is embedded in the EXE, so nothing needs installing on the target machine.
+- Browser automation: open pages, click, fill forms, screenshot, record a flow and replay it.
+- Skills: code review, slides, images, documents, research and more, plus your own.
+- MCP servers, sub-agents and memory across sessions.
+- IM channels, so you can hand work to the same agent from your phone.
+
+### Desktop-only
+
+- Scheduled tasks run on a timetable in their own session, with results you can read afterwards.
+- Light apps: ask for a small tool (counter, checklist, board) and it comes back as a clickable card.
+- Wallpapers: the default is the animated "glavo" wallpaper; you can switch to a still image or your own. Theme palettes and a daily quote are included.
+- Music player: Bilibili playback with a waveform; CDN candidates are raced instead of retried in order, so one slow node cannot stall a track.
+- Voice: read one reply aloud or stop it, or enable auto-read for a chat, with voice and speed remembered per chat. TTS works with DeepSeek, MiniMax and any OpenAI-compatible endpoint.
+- Cloud tools: search, page fetch, document parsing, OCR and speech synthesis, auto-detected from your endpoints, switchable globally or per model.
+- Backup: export an encrypted `.atlrbak` package and restore it on another machine.
+- Portable: `Data/` sits next to the EXE, so the whole folder can travel on a USB stick.
 
 ## Download
 
@@ -69,9 +70,9 @@ Grab either file from the [latest release][releases]:
 | File | What it is |
 | --- | --- |
 | `ATLR-Agent.exe` | Portable single EXE. Double-click and use; `Data/` is created beside it. |
-| `ATLR-Agent-Setup-<version>.exe` | Per-user installer (no admin rights). Adds a Start-menu entry and an uninstaller; uninstalling keeps `Data/`. |
+| `ATLR-Agent-Setup-<version>.exe` | Per-user install, no admin rights; adds a Start-menu entry and an uninstaller, and keeps `Data/` when uninstalled. |
 
-SHA-256 files are published next to both. The installers are not code-signed, so Windows SmartScreen may warn on first run — choose "Run anyway".
+SHA-256 files are published next to both. The installer is not code-signed, so Windows SmartScreen may warn on first run; choose "Run anyway".
 
 ## Build from source
 
@@ -83,34 +84,32 @@ scripts/build-desktop-windows.ps1           # portable single EXE -> dist/portab
 scripts/build-setup-windows.ps1             # installer (SET)  -> dist/portable/
 ```
 
-Do not hand-roll `go build`: without `-H windowsgui` you get a console window, without `-tags embedrg` search breaks on the target machine. The scripts handle that and assert the PE subsystem and brand markers afterwards.
+Do not hand-roll `go build`: without `-H windowsgui` you get a console window, and without `-tags embedrg` search breaks on the target machine. The scripts handle both and verify the PE subsystem and brand markers afterwards.
 
 ## Data layout
 
-`Data/` is split into `User/`, `Records/`, `Tools/`, `Work/` and `Cache/`, so "what to back up" and "what is safe to delete" are folder names rather than file lists. Settings → Data management exports an encrypted backup you can restore later.
+`Data/` is split into `User/`, `Records/`, `Tools/`, `Work/` and `Cache/`, so what to back up and what is safe to delete is obvious from the folder names. Settings → Data management exports an encrypted backup you can restore later.
 
 ## Known issues
 
-- **Windows only, tested only there.** The macOS and Linux packaging under `packaging/` and `scripts/` is kept for reference; it is not built or verified here.
-- A few surfaces still say the upstream name (e.g. the version note in Settings → About) — that is deliberate provenance, not a leftover.
-- Some asset sources are not itemised — see the notice at the top.
-- The project moves fast; APIs and behaviour can change.
+- Built and tested on Windows only. The macOS and Linux packaging under `packaging/` and `scripts/` is reference material; it is not built or verified here.
+- Settings → About still credits the upstream Octo version. That is a provenance note, not an oversight.
+- Some asset sources are not itemised; see below.
+- Features are still being added, so APIs and UI may change.
 
-## Asset provenance (the honest version)
+## Asset provenance
 
-- **Artwork** — wallpapers, illustrations, parts of the boot animation and the demo video come from the internet, from friends, or are adapted from upstream. Under deadline pressure no proper source ledger was kept, and **many origins can no longer be traced**.
-- **Music and lyrics** — fetched online through Bilibili's public endpoints; copyright stays with Bilibili and the respective rights holders. This project only plays them locally and caches temporarily; nothing is uploaded, redistributed or resold.
-- **Third-party code and icons** — see `go.mod`, `web/package.json` and `NOTICE.md`; each keeps its own license.
-- **The "glavo" animated wallpaper** — artwork by **glavo**; see the special thanks below.
-- **What MIT covers** — `LICENSE.txt` covers **code only**, not the assets above. The docs do not spell this out everywhere yet; that is being fixed.
+- **Artwork**: wallpapers, illustrations, parts of the boot animation and the demo video come from the internet, from friends, or are adapted from upstream. No complete source ledger was kept, and some origins can no longer be traced.
+- **Music and lyrics**: fetched online through Bilibili's public endpoints; copyright stays with Bilibili and the respective rights holders. This project plays them locally and caches temporarily only — nothing is uploaded, redistributed or resold.
+- **Third-party code and icons**: see `go.mod`, `web/package.json` and `NOTICE.md`; each keeps its own license.
+- **The animated wallpaper**: artwork by glavo; see the note below.
+- **What MIT covers**: `LICENSE.txt` covers the code only, not the assets above.
 
-If your work appears here without credit, contact me or open an Issue — it will be credited or removed.
+If your work appears here without credit, contact me or open an Issue and it will be credited or removed.
 
 ## Special thanks
 
-**glavo** — author of [HMCL](https://github.com/HMCL-dev/HMCL) (Hello Minecraft! Launcher). The artwork behind the built-in animated wallpaper "glavo" is his. He is a genuinely great developer and HMCL is a genuinely great launcher — **go use it**: <https://github.com/HMCL-dev/HMCL>.
-
-If that wallpaper makes this project look better, the credit is his; if he ever wants it gone from the repository, it goes immediately.
+The artwork behind the built-in "glavo" animated wallpaper is by **glavo**, author of [HMCL](https://github.com/HMCL-dev/HMCL) (Hello Minecraft! Launcher) and a genuinely good developer. HMCL is worth using: <https://github.com/HMCL-dev/HMCL>.
 
 ## Upstream and license
 
