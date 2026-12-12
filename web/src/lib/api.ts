@@ -1441,6 +1441,10 @@ export interface CapabilitiesResponse {
   deepseek: boolean
   // True when a vision helper model is configured (OCR fallback for images).
   vision_ocr: boolean
+  // model → capability → available, already resolved through
+  // model override → global switch → "is there a channel". The chat UI switches
+  // model locally, so it needs this per-model answer without another request.
+  resolved: Record<string, Record<string, boolean>>
 }
 
 export async function getCapabilities(): Promise<CapabilitiesResponse> {

@@ -73,6 +73,7 @@
     lightappURL,
     scrollToBottomToken,
     settingsModalOpen,
+    chatModel,
     setSessionTitle,
   } from '../lib/stores'
   import { ws, wsState, wsReconnect } from '../lib/ws'
@@ -89,6 +90,10 @@
   import { shiftMessageIndices } from '../lib/reindex'
   import { inlineSlashCommand } from '../lib/inlineSlash'
   import { exportModeStore, selectedMessagesStore } from '../lib/exportStore'
+  import {
+    capabilitySnapshot, loadCapabilities, resolveAutoRead, resolveVoice,
+    speak, stopSpeaking, ttsLoading, ttsPlaying, voicePrefs,
+  } from '../lib/tts'
   import { filenameStem } from '../lib/filename'
   import { anchorBgTasks } from '../lib/bgTaskAnchor'
   import DOMPurify from 'dompurify'
@@ -222,63 +227,31 @@ import QuestionModal from '../components/overlays/QuestionModal.svelte'
   let showReasoning  = $derived($chatShowReasoning[$activeSessionId ?? ''] ?? currentSession?.show_reasoning ?? true)
 
   // ── 云语音（朗读）──────────────────────────────────────────────────────────
-  // 只有服务端真的检测到语音通道时才出按钮：否则一点必然失败，等于给用户一个
-  // 坏开关。能力接口取不到（更旧的服务端）就当没有语音。
-  let ttsReady     = $state(false)
-  let ttsAutoRead  = $state(false)
-  let ttsVoice     = $state('')
-  let speakingId   = $state<string | null>(null)
-  let ttsLoadingId = $state<string | null>(null)
-  let ttsAudio: HTMLAudioElement | null = null
+  // 状态都放在 lib/tts.ts，因为输入框的语音 chip 和这里的消息按钮必须看到同一份
+  // 状态。这里只负责两件本地事：
+  //   1. 当前"会话模型"能不能说话（按模型解析，切模型立刻跟着变）
+  //   2. 自动朗读：会话级覆盖优先，没覆盖才用设置里的默认
+  let ttsModel = $derived(
+    $chatModel[$activeSessionId ?? ''] || currentSession?.model || currentSession?.model_id || '',
+  )
+  // 直接读共享 store 的字段（而不是在函数里 get()），派生值才会跟着能力刷新走：
+  // 用 get() 读的话，能力晚一步到达时这里不会重算，按钮就永远不出现。
+  let ttsReady = $derived(!!ttsModel && !!$capabilitySnapshot.resolved[ttsModel]?.tts)
 
-  async function loadTTS() {
-    try {
-      const r = await api.getCapabilities()
-      const caps = r.capabilities ?? {}
-      ttsReady = caps.tts !== false && (r.channels ?? []).length > 0
-      ttsAutoRead = r.tts?.auto_read === true
-      ttsVoice = r.tts?.voice ?? ''
-    } catch {
-      ttsReady = false
-    }
-  }
-
-  // 挂载时读一次，之后每次关掉设置面板再读一次：主人在设置里打开自动朗读或换了
-  // 音色，回到聊天就该立刻生效，不该等重启。
+  // 打开应用先拉一次；关掉设置面板再强制刷新一次（设置里改的是默认值）。
   $effect(() => {
     if ($settingsModalOpen) return
-    void loadTTS()
+    void loadCapabilities(true)
   })
 
-  function stopSpeech() {
-    if (ttsAudio) {
-      ttsAudio.pause()
-      ttsAudio.src = ''
-    }
-    speakingId = null
-  }
+  let ttsPrefs = $derived($voicePrefs[$activeSessionId ?? ''] ?? {})
+  let ttsAutoRead = $derived(resolveAutoRead(ttsPrefs, $capabilitySnapshot.tts.auto_read === true))
+  let ttsVoice = $derived(resolveVoice(ttsPrefs, $capabilitySnapshot.tts.voice ?? ''))
 
-  async function speakText(id: string, text: string) {
-    const body = (text ?? '').trim()
-    if (!body) return
-    // Second click on the same message stops it — the icon flips to pause, so
-    // it has to behave like one.
-    if (speakingId === id) { stopSpeech(); return }
-    stopSpeech()
-    ttsLoadingId = id
-    try {
-      const { blob } = await api.ttsSpeak(body, ttsVoice ? { voice: ttsVoice } : {})
-      const url = URL.createObjectURL(blob)
-      if (!ttsAudio) ttsAudio = new Audio()
-      ttsAudio.src = url
-      ttsAudio.onended = () => { URL.revokeObjectURL(url); speakingId = null }
-      speakingId = id
-      await ttsAudio.play()
-    } catch (e: any) {
+  function speakText(id: string, text: string) {
+    void speak(id, text, { voice: ttsVoice }).catch((e: any) => {
       showToast(e?.message ?? tr('cap.tts_fail'), 'error')
-    } finally {
-      ttsLoadingId = null
-    }
+    })
   }
 
   // 自动朗读只读"挂载之后才生成完"的助手消息：打开历史会话时不该把整段历史重放
@@ -290,9 +263,15 @@ import QuestionModal from '../components/overlays/QuestionModal.svelte'
     if (ttsBaseline === null) { ttsBaseline = last.id; return }
     if (last.id === ttsBaseline) return
     ttsBaseline = last.id
-    if (ttsReady && ttsAutoRead) void speakText(last.id, last.content)
+    if (ttsReady && ttsAutoRead) speakText(last.id, last.content)
   })
-  onDestroy(stopSpeech)
+  onDestroy(stopSpeaking)
+
+  // 切换会话时把正在播的那条停掉：语音属于某个会话，跨会话继续读会很怪。
+  $effect(() => {
+    void $activeSessionId
+    stopSpeaking()
+  })
 
   // Session-level plan panel: collapsed by default so it never occludes the
   // message stream; the user can expand it into a floating dropdown.
@@ -3444,18 +3423,20 @@ import QuestionModal from '../components/overlays/QuestionModal.svelte'
                       <button class="action-btn" title={$t('chat.copy')} onclick={() => navigator.clipboard.writeText(msg.content)}>
                         <iconify-icon icon="ant-design:copy-outlined" width="14"></iconify-icon>
                       </button>
-                      <!-- 朗读：只有检测到语音通道时才出现；再点一次停止。 -->
+                      <!-- 朗读：只有当前会话的模型能说话时才出现；再点一次停止。
+                           常显（不只 hover），否则用户根本找不到它。 -->
                       {#if ttsReady}
                         <button
-                          class="action-btn"
-                          title={$t(speakingId === msg.id ? 'cap.stop' : 'cap.read_aloud')}
+                          class="action-btn speak-btn"
+                          class:active={$ttsPlaying === msg.id}
+                          title={$t($ttsPlaying === msg.id ? 'cap.stop' : 'cap.read_aloud')}
                           onclick={() => speakText(msg.id, msg.content)}
                         >
-                          {#if ttsLoadingId === msg.id}
+                          {#if $ttsLoading === msg.id}
                             <iconify-icon icon="ant-design:loading-outlined" width="14" style="animation:octo-spin 0.8s linear infinite"></iconify-icon>
                           {:else}
                             <iconify-icon
-                              icon={speakingId === msg.id ? 'ant-design:pause-circle-outlined' : 'ant-design:sound-outlined'}
+                              icon={$ttsPlaying === msg.id ? 'ant-design:pause-circle-outlined' : 'ant-design:sound-outlined'}
                               width="14"
                             ></iconify-icon>
                           {/if}
@@ -4353,6 +4334,18 @@ import QuestionModal from '../components/overlays/QuestionModal.svelte'
 }
 .user-card-wrap:hover .action-btn,
 .agent-content:hover .reply-actions .action-btn { opacity: 1; }
+/* 助手回复的操作区常显：语音、复制这些是"读回复"的一部分，藏到 hover 里等于没有。
+   用户消息的编辑/复制仍保持 hover，避免每条消息都挂一排按钮。 */
+.reply-actions .action-btn { opacity: 0.55; }
+.reply-actions .action-btn:hover { opacity: 1; }
+.reply-actions .action-btn.speak-btn.active {
+  opacity: 1; color: var(--blue-6);
+  animation: speak-pulse 1.4s ease-in-out infinite;
+}
+@keyframes speak-pulse {
+  0%, 100% { transform: scale(1); }
+  50% { transform: scale(1.12); }
+}
 .action-btn:hover { background: var(--hover-neutral); color: var(--blue-6); }
 
 /* ── Streaming caret ─────────────────────────────────────────────────────── */

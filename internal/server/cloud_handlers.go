@@ -79,6 +79,34 @@ type capabilitiesResponse struct {
 	Models       []string                  `json:"models"`
 	DeepSeek     bool                      `json:"deepseek"`
 	VisionOCR    bool                      `json:"vision_ocr"`
+	// Resolved is every configured model's effective capability set (model
+	// override → global switch → "is there anything to run on"). The chat UI
+	// reads this to answer "may THIS session's model speak/see/search?" the
+	// moment the user switches model, without a second round trip per model.
+	Resolved map[string]map[string]bool `json:"resolved"`
+}
+
+// resolvedCapabilities flattens every configured model's effective set.
+func resolvedCapabilities(cfg config.Config, models []string) map[string]map[string]bool {
+	out := make(map[string]map[string]bool, len(models))
+	for _, m := range models {
+		if m == "" {
+			continue
+		}
+		out[m] = cfg.ModelCapabilities(m)
+	}
+	return out
+}
+
+// configuredModels lists every model id across the endpoints.
+func configuredModels(cfg config.Config) []string {
+	models := make([]string, 0, len(cfg.Endpoints))
+	for _, ep := range cfg.Endpoints {
+		for _, m := range ep.Models {
+			models = append(models, m.Model)
+		}
+	}
+	return models
 }
 
 // GET /api/capabilities — the settings panel reads this to render the global
@@ -90,12 +118,7 @@ func (s *Server) handleGetCapabilities(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	client := installCloudRuntime(cfg)
-	models := make([]string, 0, len(cfg.Endpoints))
-	for _, ep := range cfg.Endpoints {
-		for _, m := range ep.Models {
-			models = append(models, m.Model)
-		}
-	}
+	models := configuredModels(cfg)
 	_, visionOCR := cfg.ResolveVisionHelper()
 	writeJSON(w, http.StatusOK, capabilitiesResponse{
 		Capabilities: cfg.Capabilities,
@@ -104,6 +127,7 @@ func (s *Server) handleGetCapabilities(w http.ResponseWriter, r *http.Request) {
 		Models:       models,
 		DeepSeek:     cfg.HasDeepSeekEndpoint(),
 		VisionOCR:    visionOCR,
+		Resolved:     resolvedCapabilities(cfg, models),
 	})
 }
 
@@ -137,12 +161,14 @@ func (s *Server) handlePutCapabilities(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	client := installCloudRuntime(cfg)
+	models := configuredModels(cfg)
 	writeJSON(w, http.StatusOK, capabilitiesResponse{
 		Capabilities: cfg.Capabilities,
 		TTS:          cfg.TTS,
 		Channels:     client.Channels(),
-		Models:       nil,
+		Models:       models,
 		DeepSeek:     cfg.HasDeepSeekEndpoint(),
+		Resolved:     resolvedCapabilities(cfg, models),
 	})
 }
 

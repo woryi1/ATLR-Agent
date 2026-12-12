@@ -111,6 +111,19 @@ func TestCapabilities_GlobalRoundTrip(t *testing.T) {
 	if !cfg.ModelCapabilities("deepseek-v4-flash")[config.CapSearch] {
 		t.Fatal("model lost search=true")
 	}
+
+	// The same resolution must reach the chat UI: it switches model locally and
+	// has no second round trip to ask "may this model speak / see / search?".
+	resolved := after.Resolved["deepseek-v4-flash"]
+	if resolved == nil {
+		t.Fatalf("resolved is missing deepseek-v4-flash: %+v", after.Resolved)
+	}
+	if resolved[config.CapOCR] {
+		t.Fatal("resolved ocr = true, want false")
+	}
+	if !resolved[config.CapSearch] || !resolved[config.CapTTS] {
+		t.Fatalf("resolved = %+v, want search and tts true", resolved)
+	}
 }
 
 func TestCapabilities_PerModelOverride(t *testing.T) {

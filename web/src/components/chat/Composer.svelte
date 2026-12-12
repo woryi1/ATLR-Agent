@@ -14,7 +14,7 @@
   } from '../../lib/stores'
   import { ws } from '../../lib/ws'
   import * as api from '../../lib/api'
-  import { t } from '../../lib/i18n'
+  import { t, tr } from '../../lib/i18n'
   import { submitIntent } from '../../lib/composerKeys'
   import { composeSlashCommand } from '../../lib/slashCompose'
   import { parkDraft, takeDraft, patchParkedAttachments, type Attachment } from '../../lib/composerDrafts'
@@ -27,6 +27,10 @@
   import EffortArtOverlay from '../overlays/EffortArtOverlay.svelte'
   import type { McpServerDetail, McpTool, SessionGroup } from '../../lib/types'
   import { getMcpServer } from '../../lib/api'
+  import {
+    capabilitySnapshot, loadCapabilities, resolveAutoRead, resolveVoice,
+    setSessionVoicePrefs, speak, stopSpeaking, ttsPlaying, voicePrefs, PREVIEW_ID,
+  } from '../../lib/tts'
 
   let { onSend, onSilentSend }: {
     onSend?: (text: string, files?: any[], queued?: boolean) => void
@@ -1143,7 +1147,51 @@
     }
   }
 
-  function closeMenus() { modelMenu = false; agentMenu = false; permMenu = false; projMenu = false; claimChoices = null }
+  // ── 语音 chip（会话当场控制）───────────────────────────────────────────────
+  // 设置里那一层是"默认值"；这里才是用户此刻的裁决：这个会话要不要自动朗读、
+  // 用哪个音色、要不要试听一句。都按会话记在本地，不改别人的默认。
+  let voiceMenu = $state(false)
+  // 自己也要拉一次：输入框可能在会话视图之外（落地页）先挂载，不能指望别人先填好。
+  $effect(() => {
+    void loadCapabilities()
+  })
+  let ttsModelName = $derived(modelName === '—' ? '' : modelName)
+  let modelCaps = $derived($capabilitySnapshot.resolved[ttsModelName] ?? {})
+  let ttsAvailable = $derived(!!modelCaps.tts)
+  let ttsPrefs = $derived($voicePrefs[sid] ?? {})
+  let autoRead = $derived(resolveAutoRead(ttsPrefs, $capabilitySnapshot.tts.auto_read === true))
+  let sessionVoice = $derived(resolveVoice(ttsPrefs, $capabilitySnapshot.tts.voice ?? ''))
+  let voiceChoices = $derived.by(() => {
+    // 只列"真的检测到的通道"能说的音色：把 OpenAI 的 alloy 摆在一个只有 DeepSeek
+    // 通道的环境里，选中就是必然失败。
+    const out: string[] = []
+    const add = (v?: string) => { if (v && !out.includes(v)) out.push(v) }
+    for (const ch of $capabilitySnapshot.channels) add(ch.voice)
+    for (const ch of $capabilitySnapshot.channels) {
+      if (ch.provider === 'deepseek') { add('stella'); add('tide') }
+      if (ch.provider === 'openai') ['alloy', 'echo', 'fable', 'onyx', 'nova', 'shimmer'].forEach(add)
+    }
+    return out
+  })
+
+  function toggleAutoRead() {
+    setSessionVoicePrefs(sid, { auto: !autoRead })
+  }
+
+  function pickVoice(v: string) {
+    setSessionVoicePrefs(sid, { voice: v })
+    voiceMenu = false
+  }
+
+  async function previewVoice() {
+    try {
+      await speak(PREVIEW_ID, tr('cap.tts_sample'), { voice: sessionVoice })
+    } catch (e: any) {
+      showToast(e?.message ?? tr('cap.tts_fail'), 'error')
+    }
+  }
+
+  function closeMenus() { modelMenu = false; voiceMenu = false; agentMenu = false; permMenu = false; projMenu = false; claimChoices = null }
 
   // The landing page's project list: claimants-only while an ambiguous folder
   // pick is being resolved, otherwise every project, filtered by the query.
@@ -1715,13 +1763,25 @@
                       >{g.endpointName || g.endpoint}</div>
                       {#each g.items as m, i (m.id)}
                         <button
-                          class="menu-item"
+                          class="menu-item model-row"
                           class:active={activeModelId ? m.id === activeModelId : m.model === modelName}
                           in:itemIn={{ duration: reduce ? 0 : 160, delay: reduce ? 0 : delayFor(gi, i) }}
                           out:fade={{ duration: reduce ? 0 : 90 }}
                           onclick={() => pickModel({ id: m.id, model: m.model, endpoint: g.endpoint })}
                         >
                           <span class="mi-name mono">{m.model}</span>
+                          <!-- 模型之间差在能力上：切之前就能看出谁会搜、谁会看图、谁会说。 -->
+                          <span class="mi-caps" title={$t('cap.model_caps_hint')}>
+                            {#if $capabilitySnapshot.resolved[m.model]?.search}
+                              <iconify-icon icon="ant-design:search-outlined" width="11"></iconify-icon>
+                            {/if}
+                            {#if $capabilitySnapshot.resolved[m.model]?.ocr}
+                              <iconify-icon icon="ant-design:picture-outlined" width="11"></iconify-icon>
+                            {/if}
+                            {#if $capabilitySnapshot.resolved[m.model]?.tts}
+                              <iconify-icon icon="ant-design:sound-outlined" width="11"></iconify-icon>
+                            {/if}
+                          </span>
                         </button>
                       {/each}
                     {/each}
@@ -1735,6 +1795,53 @@
             </div>
           {/if}
         </div>
+        <!-- 语音 chip：只在当前会话的模型能说话时出现。这里管的是"此刻"，
+             设置里的那套只是默认值。 -->
+        {#if ttsAvailable}
+          <div class="picker">
+            <button
+              class="meta-chip voice-chip"
+              class:on={autoRead || !!$ttsPlaying}
+              title={$t('cap.chip_title')}
+              onclick={(e) => { e.stopPropagation(); const open = voiceMenu; closeMenus(); voiceMenu = !open }}
+            >
+              {#if $ttsPlaying}
+                <iconify-icon icon="ant-design:pause-circle-outlined" width="13"></iconify-icon>
+                <span>{$t('cap.playing')}</span>
+              {:else}
+                <iconify-icon icon="ant-design:sound-outlined" width="13"></iconify-icon>
+                <span>{autoRead ? $t('cap.auto_on') : $t('cap.auto_off')}</span>
+              {/if}
+            </button>
+            {#if voiceMenu}
+              <div class="menu voice-menu" onclick={(e) => e.stopPropagation()}>
+                {#if $ttsPlaying}
+                  <button class="menu-item" onclick={() => stopSpeaking()}>
+                    <span class="mi-name">{$t('cap.stop')}</span>
+                  </button>
+                  <div class="menu-divider"></div>
+                {/if}
+                <button class="menu-item toggle-item" onclick={toggleAutoRead}>
+                  <span class="mi-name">{$t('cap.autoread')}</span>
+                  <span class="toggle" class:on={autoRead}><span class="toggle-knob"></span></span>
+                </button>
+                <div class="menu-label">{$t('cap.voice')}</div>
+                {#each voiceChoices as v (v)}
+                  <button class="menu-item" class:active={v === sessionVoice} onclick={() => pickVoice(v)}>
+                    <span class="mi-name mono">{v}</span>
+                  </button>
+                {/each}
+                <div class="menu-divider"></div>
+                <button class="menu-item" onclick={previewVoice}>
+                  <span class="mi-name">{$t('cap.preview_btn')}</span>
+                </button>
+                <button class="menu-item" onclick={() => { voiceMenu = false; openSettingsAt('cloud') }}>
+                  <span class="mi-name">{$t('cap.goto_settings')}</span>
+                </button>
+              </div>
+            {/if}
+          </div>
+        {/if}
         <!-- The reasoning-tier artwork, floating over the page while the model
              menu is open — and lingering five seconds after it closes when
              Super is on. It lives OUTSIDE the menu's {#if} on purpose: inside
@@ -1907,6 +2014,13 @@
 }
 .toggle.on .toggle-knob { transform: translateX(14px); }
 .mi-name { font-size: 13px; color: var(--text); }
+/* 模型行：名字在左，能力小图标在右，切之前就有信息。 */
+.menu-item.model-row { flex-direction: row; align-items: center; justify-content: space-between; gap: 10px; }
+.mi-caps { display: inline-flex; align-items: center; gap: 5px; color: var(--text-tertiary); flex: none; }
+.mi-caps iconify-icon { opacity: 0.7; }
+/* 语音菜单：比模型菜单窄，音色一列就好。 */
+.menu.voice-menu { min-width: 190px; max-height: 320px; }
+.voice-menu .menu-item { flex-direction: row; align-items: center; justify-content: space-between; }
 .mi-name.with-icon, .skill-name.with-icon { display: inline-flex; align-items: center; gap: 6px; }
 .menu-empty { padding: 8px 10px; font-size: 12px; color: var(--text-tertiary); }
 .mono { font-family: var(--font-mono); }
