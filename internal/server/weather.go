@@ -124,6 +124,12 @@ func saveWeatherLocation(loc weatherLocation) error {
 // wired by the shell) and the first-run seed. Chinese city names come back
 // directly, which is what the capsule shows.
 func ipLocate(ctx context.Context) (weatherLocation, error) {
+	// A Chinese IP database first: it is the only free source that returns the
+	// county (区/县), which is what the capsule should name. ip-api only knows the
+	// city, so on a provincial connection it reads "郑州市" for someone in 襄城县.
+	if loc, err := chinaIPLocate(ctx); err == nil {
+		return loc, nil
+	}
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet,
 		"http://ip-api.com/json/?lang=zh-CN&fields=status,city,regionName,lat,lon", nil)
 	if err != nil {
@@ -154,6 +160,112 @@ func ipLocate(ctx context.Context) (weatherLocation, error) {
 
 var weatherHTTP = &http.Client{Timeout: 8 * time.Second}
 
+// chinaIPLocate resolves the county (区/县) from a free Chinese IP database and
+// turns that name into coordinates through Open-Meteo's geocoder. Both calls are
+// keyless; the pair is what makes "河南省许昌市襄城县" possible when the shell
+// cannot grant a GPS fix.
+func chinaIPLocate(ctx context.Context) (weatherLocation, error) {
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, "https://api.vore.top/api/IPdata", nil)
+	if err != nil {
+		return weatherLocation{}, err
+	}
+	res, err := weatherHTTP.Do(req)
+	if err != nil {
+		return weatherLocation{}, err
+	}
+	defer res.Body.Close()
+	if res.StatusCode != http.StatusOK {
+		return weatherLocation{}, fmt.Errorf("ip locate: status %d", res.StatusCode)
+	}
+	var body struct {
+		Code   int `json:"code"`
+		IPData struct {
+			Info1 string `json:"info1"` // 省
+			Info2 string `json:"info2"` // 市
+			Info3 string `json:"info3"` // 区/县
+		} `json:"ipdata"`
+	}
+	if err := json.NewDecoder(io.LimitReader(res.Body, 64<<10)).Decode(&body); err != nil {
+		return weatherLocation{}, err
+	}
+	info2 := strings.TrimSpace(body.IPData.Info2)
+	info3 := strings.TrimSpace(body.IPData.Info3)
+	label := info2 + info3
+	if info3 == "" {
+		label = info2
+	}
+	if label == "" {
+		return weatherLocation{}, fmt.Errorf("ip locate: empty region")
+	}
+	lat, lon, ok := geocodeCN(ctx, info3)
+	if !ok {
+		lat, lon, ok = geocodeCN(ctx, info2)
+	}
+	if !ok {
+		return weatherLocation{}, fmt.Errorf("ip locate: cannot geocode %q", label)
+	}
+	return weatherLocation{Lat: lat, Lon: lon, City: label}, nil
+}
+
+// geocodeCN resolves a Chinese place name to coordinates. The published names
+// carry an administrative suffix ("襄城县") that the geocoder does not know, so
+// the bare name is tried as well.
+func geocodeCN(ctx context.Context, name string) (float64, float64, bool) {
+	for _, candidate := range []string{strings.TrimSpace(name), stripAdminSuffix(name)} {
+		if candidate == "" {
+			continue
+		}
+		endpoint := "https://geocoding-api.open-meteo.com/v1/search?count=1&language=zh&format=json&name=" + url.QueryEscape(candidate)
+		req, err := http.NewRequestWithContext(ctx, http.MethodGet, endpoint, nil)
+		if err != nil {
+			continue
+		}
+		res, err := weatherHTTP.Do(req)
+		if err != nil {
+			continue
+		}
+		var body struct {
+			Results []struct {
+				Latitude  float64 `json:"latitude"`
+				Longitude float64 `json:"longitude"`
+			} `json:"results"`
+		}
+		decodeErr := json.NewDecoder(io.LimitReader(res.Body, 128<<10)).Decode(&body)
+		res.Body.Close()
+		if decodeErr != nil || len(body.Results) == 0 {
+			continue
+		}
+		if validCoords(body.Results[0].Latitude, body.Results[0].Longitude) {
+			return body.Results[0].Latitude, body.Results[0].Longitude, true
+		}
+	}
+	return 0, 0, false
+}
+
+// stripAdminSuffix drops the trailing 省/市/县/区 so "襄城县" becomes "襄城".
+func stripAdminSuffix(name string) string {
+	name = strings.TrimSpace(name)
+	for _, suffix := range []string{"自治县", "自治州", "自治旗", "县", "区", "市", "旗", "盟", "镇"} {
+		if strings.HasSuffix(name, suffix) && len([]rune(name)) > len([]rune(suffix)) {
+			return strings.TrimSuffix(name, suffix)
+		}
+	}
+	return ""
+}
+
+// hasCounty reports whether a saved label is already county-level. Older
+// records came from ip-api, which only knows the city ("郑州市"), so those are
+// worth re-resolving once — otherwise a user in 襄城县 keeps seeing the
+// provincial capital's weather.
+func hasCounty(city string) bool {
+	for _, suffix := range []string{"县", "区", "旗"} {
+		if strings.Contains(city, suffix) {
+			return true
+		}
+	}
+	return false
+}
+
 // resolveWeatherLocation returns the saved location, seeding it from IP when
 // there is none. A saved location always wins: the IP fix is a guess, while the
 // user's own GPS fix is not.
@@ -163,6 +275,24 @@ func resolveWeatherLocation(ctx context.Context) (weatherLocation, error) {
 		return weatherLocation{}, err
 	}
 	if loc.Lat != 0 || loc.Lon != 0 {
+		// A GPS fix has no place name of its own; fill the label from the county
+		// database once instead of leaving the capsule city-less.
+		if loc.City == "" {
+			if c, err := chinaIPLocate(ctx); err == nil && c.City != "" {
+				loc.City = c.City
+				_ = saveWeatherLocation(loc)
+			}
+			return loc, nil
+		}
+		// A city-only label is a record from the old city-level locator. Resolve
+		// it again with coordinates, so the temperature belongs to the county and
+		// not to a city a hundred kilometres away.
+		if !hasCounty(loc.City) {
+			if fresh, err := chinaIPLocate(ctx); err == nil {
+				_ = saveWeatherLocation(fresh)
+				return fresh, nil
+			}
+		}
 		return loc, nil
 	}
 	loc, err = ipLocate(ctx)

@@ -207,16 +207,32 @@ func (s *Server) handleTTSSpeak(w http.ResponseWriter, r *http.Request) {
 	if f := strings.TrimSpace(req.Format); f != "" {
 		settings.Format = strings.ToLower(f)
 	}
+	// 同一段文字 + 同一音色/格式/通道偏好 → 直接用磁盘上已经合成好的音频。
+	// 反复朗读同一条消息（切回会话、重播）不该每次都向厂商付费。
+	cacheKey := ttsCacheKey(text, settings)
+	if path, mime, ok := ttsCacheLookup(cacheKey); ok {
+		if audio, err := os.ReadFile(path); err == nil {
+			w.Header().Set("Content-Type", mime)
+			w.Header().Set("Content-Length", strconv.Itoa(len(audio)))
+			w.Header().Set("X-TTS-Provider", "cache")
+			w.Header().Set("X-TTS-Cache", "hit")
+			w.WriteHeader(http.StatusOK)
+			_, _ = w.Write(audio)
+			return
+		}
+	}
 	client := cloudtools.New(cloudEndpoints(cfg), settings, nil)
 	speech, err := client.Speak(r.Context(), text)
 	if err != nil {
 		writeError(w, http.StatusBadGateway, err.Error())
 		return
 	}
+	ttsCacheStore(cacheKey, speech.MIME, speech.Audio)
 	w.Header().Set("Content-Type", speech.MIME)
 	w.Header().Set("Content-Length", strconv.Itoa(len(speech.Audio)))
 	w.Header().Set("X-TTS-Provider", speech.Provider)
 	w.Header().Set("X-TTS-Voice", speech.Voice)
+	w.Header().Set("X-TTS-Cache", "miss")
 	w.WriteHeader(http.StatusOK)
 	_, _ = w.Write(speech.Audio)
 }

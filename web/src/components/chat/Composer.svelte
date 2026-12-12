@@ -29,7 +29,7 @@
   import { getMcpServer } from '../../lib/api'
   import {
     capabilitySnapshot, loadCapabilities, resolveAutoRead, resolveVoice,
-    setSessionVoicePrefs, speak, stopSpeaking, ttsPlaying, voicePrefs, PREVIEW_ID,
+    setGlobalAutoRead, setSessionVoicePrefs, speak, stopSpeaking, ttsPlaying, voicePrefs, PREVIEW_ID,
   } from '../../lib/tts'
 
   let { onSend, onSilentSend }: {
@@ -1155,7 +1155,9 @@
   $effect(() => {
     void loadCapabilities()
   })
-  let ttsModelName = $derived(modelName === '—' ? '' : modelName)
+  // 还没开会话时，模型名来自配置的默认模型——不这样兜底，落地页上就没有语音
+  // 入口，用户必须先聊一句才能开关朗读。
+  let ttsModelName = $derived(modelName === '—' ? defaultModelName : modelName)
   let modelCaps = $derived($capabilitySnapshot.resolved[ttsModelName] ?? {})
   let ttsAvailable = $derived(!!modelCaps.tts)
   let ttsPrefs = $derived($voicePrefs[sid] ?? {})
@@ -1175,7 +1177,16 @@
   })
 
   function toggleAutoRead() {
-    setSessionVoicePrefs(sid, { auto: !autoRead })
+    const next = !autoRead
+    // 落地页没有会话可记，改的是"新会话的默认值"（设置里的同一项）；
+    // 有会话时只动这一个会话，别的会话不受影响。
+    if (!sid) {
+      void setGlobalAutoRead(next).catch((e: any) => {
+        showToast(e?.message ?? tr('cap.tts_fail'), 'error')
+      })
+      return
+    }
+    setSessionVoicePrefs(sid, { auto: next })
   }
 
   function pickVoice(v: string) {

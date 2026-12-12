@@ -761,25 +761,34 @@
   // The three-way control: off / still image / animated. Both setters already
   // clear the other source, which is exactly the server's rule, so this only
   // routes to the right one.
+  //
+  // bgKind is written here as well as bound on the Segment: the previous
+  // `value={bgKind}` (no bind) left the parent state on 'video', so the still
+  // wallpaper picker never rendered after switching back from an animated one.
   function onBgKindChange(v: string) {
     if (v === 'off') {
+      bgKind = 'off'
       bg = 'off'
       bgVideo = ''
       setBackground('off')
       return
     }
     if (v === 'video') {
-      bgVideo = 'sakura'
-      setBackgroundVideo('sakura')
+      bgKind = 'video'
+      bgVideo = bgVideo || 'sakura'
+      setBackgroundVideo(bgVideo)
       return
     }
     // Restore the remembered still pick, falling back to the first built-in so
     // switching to "still" always lands on something visible.
     const next: BackgroundID = bg && bg !== 'off' ? bg : 'bloom'
+    bgKind = 'static'
+    // Mirror the value that actually got applied, or the picker would show a
+    // blank selection (its bind is this variable, not the theme module).
+    bg = next
     if (next === 'custom') {
       // The uploaded file is still served; re-picking would force a fresh
       // upload for no reason.
-      bg = 'custom'
       setBackground('custom')
       return
     }
@@ -896,7 +905,7 @@
                 static: $t('settings.background.kind_static'),
                 video: $t('settings.background.kind_video'),
               }}
-              value={bgKind}
+              bind:value={bgKind}
               onchange={(v) => onBgKindChange(v)}
             />
           </div>

@@ -114,6 +114,20 @@ export function effectiveVoice(sid: string, globalVoice: string): string {
   return resolveVoice(sessionVoicePrefs(sid), globalVoice)
 }
 
+// 没有会话时（落地页）那个开关改的是"新会话的默认值"，也就是设置里的同一项。
+export async function setGlobalAutoRead(on: boolean): Promise<void> {
+  const prev = get(capabilitySnapshot).tts
+  const next = { ...prev, auto_read: on }
+  capabilitySnapshot.update((s) => ({ ...s, tts: next }))
+  try {
+    await api.updateCapabilities({ tts: next })
+  } catch (e) {
+    // 失败回滚，别让界面显示一个后端没接受的默认值。
+    capabilitySnapshot.update((s) => ({ ...s, tts: prev }))
+    throw e
+  }
+}
+
 // ── 播放（全局唯一，保证 chip 与消息按钮状态一致）────────────────────────────
 
 export const ttsPlaying = writable<string | null>(null)

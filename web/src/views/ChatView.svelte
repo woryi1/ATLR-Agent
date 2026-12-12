@@ -92,7 +92,7 @@
   import { exportModeStore, selectedMessagesStore } from '../lib/exportStore'
   import {
     capabilitySnapshot, loadCapabilities, resolveAutoRead, resolveVoice,
-    speak, stopSpeaking, ttsLoading, ttsPlaying, voicePrefs,
+    setSessionVoicePrefs, speak, stopSpeaking, ttsLoading, ttsPlaying, voicePrefs,
   } from '../lib/tts'
   import { filenameStem } from '../lib/filename'
   import { anchorBgTasks } from '../lib/bgTaskAnchor'
@@ -248,18 +248,43 @@ import QuestionModal from '../components/overlays/QuestionModal.svelte'
   let ttsAutoRead = $derived(resolveAutoRead(ttsPrefs, $capabilitySnapshot.tts.auto_read === true))
   let ttsVoice = $derived(resolveVoice(ttsPrefs, $capabilitySnapshot.tts.voice ?? ''))
 
+  // 设置里的开关只是"新会话的默认值"：会话第一次被打开时把当时的值固化下来，
+  // 之后改设置不会回头改动已经用过的会话。等能力数据到位再固化，否则会把空快照
+  // 里的 false 当成默认写进去。
+  $effect(() => {
+    const sidNow = $activeSessionId ?? ''
+    if (!sidNow || !$capabilitySnapshot.loaded) return
+    if ($voicePrefs[sidNow]?.auto !== undefined) return
+    setSessionVoicePrefs(sidNow, { auto: $capabilitySnapshot.tts.auto_read === true })
+  })
+
   function speakText(id: string, text: string) {
     void speak(id, text, { voice: ttsVoice }).catch((e: any) => {
       showToast(e?.message ?? tr('cap.tts_fail'), 'error')
     })
   }
 
-  // 自动朗读只读"挂载之后才生成完"的助手消息：打开历史会话时不该把整段历史重放
-  // 一遍。ttsBaseline 故意是普通变量（非响应式），写它不会把 effect 再叫醒。
+  // 自动朗读只读"这个会话里、挂载之后才生成完"的助手消息：
+  //   - 打开历史会话不重放整段历史
+  //   - 从一个会话跳到另一个会话不念对方最后一条（baseline 跟着会话走）
+  //   - 从别的页面回到聊天，历史不动，但新回复照常朗读
+  // baseline 用普通变量（非响应式），写它不会把 effect 再叫醒。
+  let ttsBaselineSid: string | null = null
   let ttsBaseline: string | null = null
   $effect(() => {
+    const sidNow = $activeSessionId ?? ''
     const last = [...msgs].reverse().find((m) => m.type === 'assistant' && !m.streaming)
-    if (!last) return
+    if (!last) {
+      ttsBaselineSid = sidNow
+      ttsBaseline = null
+      return
+    }
+    // 会话换了：把基线移到这一条，只做标记，不朗读。
+    if (ttsBaselineSid !== sidNow) {
+      ttsBaselineSid = sidNow
+      ttsBaseline = last.id
+      return
+    }
     if (ttsBaseline === null) { ttsBaseline = last.id; return }
     if (last.id === ttsBaseline) return
     ttsBaseline = last.id
