@@ -28,7 +28,7 @@ The base is the MIT-licensed [Octo](https://github.com/open-octo/octo-agent). Th
 
 ## The interface
 
-![ATLR-Agent demo](https://raw.githubusercontent.com/woryi1/ATLR-Agent/main/landing/atlr-demo.gif)
+![ATLR-Agent demo](landing/atlr-demo.gif)
 
 Sessions and entry points on the left (new chat / scheduled tasks / light apps / more), the conversation in the middle, and a background you can switch between a still image, the animated wallpaper or your own picture. The bottom row keeps the model, read-aloud toggle, cache, context usage and permission mode visible. Recorded on a real machine, no touch-ups; the clip has no sound. The full version with sound is here: [play it](https://gitee.com/woryi2/ATLR-Agent/raw/main/landing/atlr-demo.mp4) (9 MB).
 
