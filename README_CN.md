@@ -8,7 +8,7 @@
 
 [![Release][release-shield]][releases] [![Downloads][downloads-shield]][releases] [![License: MIT][license-shield]][license] [![Platform][platform-shield]](#下载) [![Go][go-shield]](https://go.dev)
 
-[下载][releases] · [演示视频](landing/atlr-demo.mp4) · [English](README.md)
+[下载][releases] · [演示视频（有声）](https://gitee.com/woryi2/ATLR-Agent/raw/main/landing/atlr-demo.mp4) · [English](README.md)
 
 </div>
 
@@ -28,11 +28,9 @@ ATLR-Agent 是一个 Windows 桌面 AI Agent。双击一个 EXE 就能用，不�
 
 ## 界面
 
-<video src="https://gitee.com/woryi2/ATLR-Agent/raw/main/landing/atlr-demo.mp4" poster="https://gitee.com/woryi2/ATLR-Agent/raw/main/landing/atlr-ui.jpg" controls width="100%"></video>
+![ATLR-Agent 演示动图](https://raw.githubusercontent.com/woryi1/ATLR-Agent/main/landing/atlr-demo.gif)
 
-![ATLR-Agent 演示动图](landing/atlr-demo.gif)
-
-左边是会话和功能区（新建会话 / 定时任务 / 轻应用 / 更多），中间是对话区，背景可以换成静态图片、动态壁纸或者自己的图。底部一行常驻模型名、朗读开关、缓存、上下文占用和权限模式。上面是实机录屏，没有美化。完整版带声音，可以直接打开：[landing/atlr-demo.mp4](landing/atlr-demo.mp4)。（GitHub 的 README 不支持内嵌视频，那边只会显示这段无声动图。）
+左边是会话和功能区（新建会话 / 定时任务 / 轻应用 / 更多），中间是对话区，背景可以换成静态图片、动态壁纸或者自己的图。底部一行常驻模型名、朗读开关、缓存、上下文占用和权限模式。上面是实机录屏，没有美化，动图没有声音。带声音的完整版在这里：[点开播放](https://gitee.com/woryi2/ATLR-Agent/raw/main/landing/atlr-demo.mp4)（9 MB）。
 
 ## 主要能力
 
