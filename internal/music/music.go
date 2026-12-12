@@ -89,7 +89,10 @@ type favPage struct {
 
 type cachedURL struct {
 	url string
-	at  time.Time
+	// keys is every candidate the CDN offered for this stream (base + backups).
+	// They are raced, not tried in order: see openStream.
+	keys []string
+	at   time.Time
 }
 
 // cachedVideo is a resolved video stream plus the rendition Bilibili granted.
@@ -97,6 +100,7 @@ type cachedURL struct {
 // later 1080p grant for the same bvid.
 type cachedVideo struct {
 	url     string
+	keys    []string
 	at      time.Time
 	quality int
 	width   int
@@ -822,10 +826,26 @@ func (s *Service) nearbyPage() int {
 
 // Resolve maps a bvid to a directly fetchable audio URL (DASH, best bandwidth).
 func (s *Service) Resolve(ctx context.Context, bvid string) (string, error) {
+	keys, err := s.ResolveKeys(ctx, bvid)
+	if err != nil {
+		return "", err
+	}
+	return keys[0], nil
+}
+
+// ResolveKeys returns every candidate URL for one track's audio stream. The
+// first entry is the one Bilibili calls primary; the rest are its backups (which
+// in practice are often the only ones that answer — a primary can land on a
+// PCDN edge that times out on a normal home connection).
+func (s *Service) ResolveKeys(ctx context.Context, bvid string) ([]string, error) {
 	s.mu.Lock()
 	if c, ok := s.urls[bvid]; ok && time.Since(c.at) < urlTTL {
+		keys := c.keys
+		if len(keys) == 0 && c.url != "" {
+			keys = []string{c.url}
+		}
 		s.mu.Unlock()
-		return c.url, nil
+		return keys, nil
 	}
 	s.mu.Unlock()
 
@@ -836,10 +856,10 @@ func (s *Service) Resolve(ctx context.Context, bvid string) (string, error) {
 		} `json:"data"`
 	}
 	if err := s.getJSON(ctx, apiBase+"/x/web-interface/view?bvid="+url.QueryEscape(bvid), &view); err != nil {
-		return "", err
+		return nil, err
 	}
 	if view.Code != 0 || view.Data.CID == 0 {
-		return "", fmt.Errorf("music: cannot resolve %s", bvid)
+		return nil, fmt.Errorf("music: cannot resolve %s", bvid)
 	}
 
 	var play struct {
@@ -856,10 +876,10 @@ func (s *Service) Resolve(ctx context.Context, bvid string) (string, error) {
 	}
 	u := fmt.Sprintf("%s/x/player/playurl?bvid=%s&cid=%d&fnval=4048&qn=127&fourk=1&try_look=1", apiBase, url.QueryEscape(bvid), view.Data.CID)
 	if err := s.getJSON(ctx, u, &play); err != nil {
-		return "", err
+		return nil, err
 	}
 	if play.Code != 0 || len(play.Data.Dash.Audio) == 0 {
-		return "", fmt.Errorf("music: no audio stream for %s", bvid)
+		return nil, fmt.Errorf("music: no audio stream for %s", bvid)
 	}
 	best := play.Data.Dash.Audio[0]
 	for _, a := range play.Data.Dash.Audio {
@@ -867,12 +887,9 @@ func (s *Service) Resolve(ctx context.Context, bvid string) (string, error) {
 			best = a
 		}
 	}
-	picked := best.BaseURL
-	if picked == "" && len(best.BackupURL) > 0 {
-		picked = best.BackupURL[0]
-	}
-	if picked == "" {
-		return "", fmt.Errorf("music: empty stream URL for %s", bvid)
+	keys := dedupeURLs(append([]string{best.BaseURL}, best.BackupURL...))
+	if len(keys) == 0 {
+		return nil, fmt.Errorf("music: empty stream URL for %s", bvid)
 	}
 
 	s.mu.Lock()
@@ -891,9 +908,9 @@ func (s *Service) Resolve(ctx context.Context, bvid string) (string, error) {
 			}
 		}
 	}
-	s.urls[bvid] = cachedURL{url: picked, at: time.Now()}
+	s.urls[bvid] = cachedURL{url: keys[0], keys: keys, at: time.Now()}
 	s.mu.Unlock()
-	return picked, nil
+	return keys, nil
 }
 
 func (s *Service) cachePath(bvid string) string {
@@ -950,6 +967,9 @@ func pickVideoStream(list []dashVideoStream) dashVideoStream {
 func (s *Service) ResolveVideo(ctx context.Context, bvid string) (cachedVideo, error) {
 	s.mu.Lock()
 	if c, ok := s.videoURLs[bvid]; ok && time.Since(c.at) < urlTTL {
+		if len(c.keys) == 0 && c.url != "" {
+			c.keys = []string{c.url}
+		}
 		s.mu.Unlock()
 		return c, nil
 	}
@@ -986,15 +1006,12 @@ func (s *Service) ResolveVideo(ctx context.Context, bvid string) (cachedVideo, e
 		return cachedVideo{}, fmt.Errorf("music: no video stream for %s", bvid)
 	}
 	best := pickVideoStream(play.Data.Dash.Video)
-	picked := best.BaseURL
-	if picked == "" && len(best.BackupURL) > 0 {
-		picked = best.BackupURL[0]
-	}
-	if picked == "" {
+	keys := dedupeURLs(append([]string{best.BaseURL}, best.BackupURL...))
+	if len(keys) == 0 {
 		return cachedVideo{}, fmt.Errorf("music: empty video stream URL for %s", bvid)
 	}
 	out := cachedVideo{
-		url: picked, at: time.Now(), quality: best.ID,
+		url: keys[0], keys: keys, at: time.Now(), quality: best.ID,
 		width: best.Width, height: best.Height, codecid: best.Codecid,
 	}
 	LogDebug("be", "video.resolve.dash.ok", map[string]any{
@@ -1030,13 +1047,13 @@ func (s *Service) videoCachePath(bvid string, quality, height int) string {
 // resolveProgressive resolves Bilibili's plain MP4 (durl). This is the fallback
 // for videos whose DASH renditions are all undecodable; Bilibili caps durl at
 // 720p, so the granted quality is returned and used in the cache file name.
-func (s *Service) resolveProgressive(ctx context.Context, bvid string) (string, int, error) {
+func (s *Service) resolveProgressive(ctx context.Context, bvid string) (cachedVideo, error) {
 	key := "p:" + bvid
 	s.mu.Lock()
 	if c, ok := s.videoURLs[key]; ok && time.Since(c.at) < urlTTL {
 		s.mu.Unlock()
 		LogDebug("be", "video.resolve.progressive.cached", map[string]any{"bvid": bvid, "quality": c.quality})
-		return c.url, c.quality, nil
+		return c, nil
 	}
 	s.mu.Unlock()
 	LogDebug("be", "video.resolve.progressive.start", map[string]any{"bvid": bvid, "login": s.loggedIn()})
@@ -1050,11 +1067,11 @@ func (s *Service) resolveProgressive(ctx context.Context, bvid string) (string, 
 	}
 	if err := s.getJSON(ctx, apiBase+"/x/web-interface/view?bvid="+url.QueryEscape(bvid), &view); err != nil {
 		LogDebug("be", "video.resolve.progressive.view_error", map[string]any{"bvid": bvid, "error": err.Error()})
-		return "", 0, err
+		return cachedVideo{}, err
 	}
 	if view.Code != 0 || view.Data.CID == 0 {
 		LogDebug("be", "video.resolve.progressive.no_cid", map[string]any{"bvid": bvid, "code": view.Code, "cid": view.Data.CID})
-		return "", 0, fmt.Errorf("music: cannot resolve %s", bvid)
+		return cachedVideo{}, fmt.Errorf("music: cannot resolve %s", bvid)
 	}
 
 	var play struct {
@@ -1074,27 +1091,24 @@ func (s *Service) resolveProgressive(ctx context.Context, bvid string) (string, 
 	u := fmt.Sprintf("%s/x/player/playurl?bvid=%s&cid=%d&fnval=1&qn=80&fourk=1&try_look=1", apiBase, url.QueryEscape(bvid), view.Data.CID)
 	if err := s.getJSON(ctx, u, &play); err != nil {
 		LogDebug("be", "video.resolve.progressive.playurl_error", map[string]any{"bvid": bvid, "error": err.Error()})
-		return "", 0, err
+		return cachedVideo{}, err
 	}
 	if play.Code != 0 || len(play.Data.Durl) == 0 {
 		LogDebug("be", "video.resolve.progressive.empty", map[string]any{
 			"bvid": bvid, "code": play.Code, "quality": play.Data.Quality, "segments": len(play.Data.Durl),
 		})
-		return "", 0, fmt.Errorf("music: no progressive stream for %s", bvid)
+		return cachedVideo{}, fmt.Errorf("music: no progressive stream for %s", bvid)
 	}
-	picked := play.Data.Durl[0].URL
-	if picked == "" && len(play.Data.Durl[0].BackupURL) > 0 {
-		picked = play.Data.Durl[0].BackupURL[0]
-	}
-	if picked == "" {
+	keys := dedupeURLs(append([]string{play.Data.Durl[0].URL}, play.Data.Durl[0].BackupURL...))
+	if len(keys) == 0 {
 		LogDebug("be", "video.resolve.progressive.no_url", map[string]any{"bvid": bvid, "segments": len(play.Data.Durl)})
-		return "", 0, fmt.Errorf("music: empty progressive URL for %s", bvid)
+		return cachedVideo{}, fmt.Errorf("music: empty progressive URL for %s", bvid)
 	}
 	LogDebug("be", "video.resolve.progressive.ok", map[string]any{
 		"bvid": bvid, "cid": view.Data.CID, "quality": play.Data.Quality,
 		"accept": play.Data.AcceptQuality, "login": s.loggedIn(),
 		"segments": len(play.Data.Durl), "size": play.Data.Durl[0].Size,
-		"host": urlHost(picked), "ms": time.Since(start).Milliseconds(),
+		"host": urlHost(keys[0]), "candidates": len(keys), "ms": time.Since(start).Milliseconds(),
 	})
 	s.mu.Lock()
 	if len(s.videoURLs) >= 128 {
@@ -1110,9 +1124,9 @@ func (s *Service) resolveProgressive(ctx context.Context, bvid string) (string, 
 			}
 		}
 	}
-	s.videoURLs[key] = cachedVideo{url: picked, at: time.Now(), quality: play.Data.Quality}
+	s.videoURLs[key] = cachedVideo{url: keys[0], keys: keys, at: time.Now(), quality: play.Data.Quality}
 	s.mu.Unlock()
-	return picked, play.Data.Quality, nil
+	return cachedVideo{url: keys[0], keys: keys, at: time.Now(), quality: play.Data.Quality}, nil
 }
 
 func (s *Service) progressiveCachePath(bvid string, quality int) string {
@@ -1148,9 +1162,9 @@ func (s *Service) ServeVideo(w http.ResponseWriter, r *http.Request, bvid string
 		if v, err := s.ResolveVideo(r.Context(), bvid); err == nil && v.codecid != 12 {
 			LogDebug("be", "video.source", map[string]any{
 				"rid": rid, "mode": "dash", "quality": v.quality, "height": v.height,
-				"codecid": v.codecid, "host": urlHost(v.url),
+				"codecid": v.codecid, "host": urlHost(v.url), "candidates": len(v.keys),
 			})
-			s.serveVideoStream(w, r, bvid, v.url, s.videoCachePath(bvid, v.quality, v.height), rid)
+			s.serveVideoStream(w, r, bvid, v.keys, s.videoCachePath(bvid, v.quality, v.height), rid)
 			return
 		} else if err != nil {
 			LogDebug("be", "video.dash.failed", map[string]any{"rid": rid, "bvid": bvid, "error": err.Error()})
@@ -1158,16 +1172,17 @@ func (s *Service) ServeVideo(w http.ResponseWriter, r *http.Request, bvid string
 			LogDebug("be", "video.dash.skipped", map[string]any{"rid": rid, "bvid": bvid, "reason": "hevc only"})
 		}
 	}
-	videoURL, quality, err := s.resolveProgressive(r.Context(), bvid)
+	prog, err := s.resolveProgressive(r.Context(), bvid)
 	if err != nil {
 		LogDebug("be", "video.progressive.failed", map[string]any{"rid": rid, "bvid": bvid, "error": err.Error()})
 		http.Error(w, err.Error(), http.StatusBadGateway)
 		return
 	}
 	LogDebug("be", "video.source", map[string]any{
-		"rid": rid, "mode": "progressive", "quality": quality, "host": urlHost(videoURL),
+		"rid": rid, "mode": "progressive", "quality": prog.quality, "host": urlHost(prog.url),
+		"candidates": len(prog.keys),
 	})
-	s.serveVideoStream(w, r, bvid, videoURL, s.progressiveCachePath(bvid, quality), rid)
+	s.serveVideoStream(w, r, bvid, prog.keys, s.progressiveCachePath(bvid, prog.quality), rid)
 }
 
 // urlHost is the log-safe part of a signed CDN URL (the query is a token).
@@ -1182,7 +1197,7 @@ func urlHost(raw string) string {
 // serveVideoStream proxies and caches one resolved stream URL. Nothing is
 // fetched until this endpoint is hit; a full playback is written through to the
 // video cache, and a Range playback warms it in the background.
-func (s *Service) serveVideoStream(w http.ResponseWriter, r *http.Request, bvid, videoURL, path string, rid int64) {
+func (s *Service) serveVideoStream(w http.ResponseWriter, r *http.Request, bvid string, keys []string, path string, rid int64) {
 	if f, err := os.Open(path); err == nil {
 		if st, err := f.Stat(); err == nil {
 			LogDebug("be", "video.cache.hit", map[string]any{"rid": rid, "bvid": bvid, "size": st.Size(), "range": r.Header.Get("Range")})
@@ -1196,21 +1211,12 @@ func (s *Service) serveVideoStream(w http.ResponseWriter, r *http.Request, bvid,
 	}
 	LogDebug("be", "video.cache.miss", map[string]any{"rid": rid, "bvid": bvid, "range": r.Header.Get("Range")})
 
-	req, err := http.NewRequestWithContext(r.Context(), http.MethodGet, videoURL, nil)
-	if err != nil {
-		LogDebug("be", "video.upstream.request_error", map[string]any{"rid": rid, "error": err.Error()})
-		http.Error(w, err.Error(), http.StatusInternalServerError)
-		return
-	}
-	req.Header.Set("User-Agent", userAgent)
-	req.Header.Set("Referer", referer)
-	if rng := r.Header.Get("Range"); rng != "" {
-		req.Header.Set("Range", rng)
-	}
 	upStart := time.Now()
-	resp, err := s.client.Do(req)
+	resp, wonURL, err := s.openStream(r.Context(), keys, r.Header.Get("Range"))
 	if err != nil {
-		LogDebug("be", "video.upstream.error", map[string]any{"rid": rid, "error": err.Error(), "ms": time.Since(upStart).Milliseconds()})
+		LogDebug("be", "video.upstream.error", map[string]any{
+			"rid": rid, "error": err.Error(), "ms": time.Since(upStart).Milliseconds(),
+		})
 		http.Error(w, err.Error(), http.StatusBadGateway)
 		return
 	}
@@ -1221,6 +1227,8 @@ func (s *Service) serveVideoStream(w http.ResponseWriter, r *http.Request, bvid,
 		"contentLength": resp.ContentLength,
 		"contentRange":  resp.Header.Get("Content-Range"),
 		"contentType":   resp.Header.Get("Content-Type"),
+		"host":          urlHost(wonURL),
+		"candidates":    len(keys),
 		"ms":            time.Since(upStart).Milliseconds(),
 	})
 
@@ -1244,7 +1252,7 @@ func (s *Service) serveVideoStream(w http.ResponseWriter, r *http.Request, bvid,
 			LogDebug("be", "video.warm.trigger", map[string]any{"rid": rid, "bvid": bvid})
 			// Never hold this handler open for a download the next track may
 			// make pointless; warmVideo bounds its own concurrency.
-			go s.warmVideo(videoURL, path)
+			go s.warmVideo(keys, path)
 		}
 		return
 	}
@@ -1285,17 +1293,24 @@ func errString(err error) string {
 }
 
 // warmSlots bounds background video downloads. Skipping through tracks would
-// otherwise start one full download per song; when both slots are busy the warm
-// is dropped rather than queued, and a later visit simply downloads it again.
-var warmSlots = make(chan struct{}, 2)
+// otherwise start one full download per song; when the slot is busy the warm is
+// dropped rather than queued, and a later visit simply downloads it again.
+// Deliberately one slot: a background download competes for the same bandwidth
+// as the clip the user is actually watching, and that contention is visible as
+// stutter on a slow line.
+var warmSlots = make(chan struct{}, 1)
+
+// warmAfterPlayback keeps the background cache fill off the critical path: the
+// first seconds of playback get the whole link.
+const warmAfterPlayback = 12 * time.Second
 
 // warmVideo downloads a clip in the background after a Range response so the
 // next play comes from disk. Keyed by cache path, which separates the
 // progressive and DASH variants of the same bvid.
-func (s *Service) warmVideo(videoURL, path string) {
+func (s *Service) warmVideo(keys []string, path string) {
 	key := "v:" + path
 	warmStart := time.Now()
-	LogDebug("be", "video.warm.start", map[string]any{"file": filepath.Base(path), "host": urlHost(videoURL)})
+	LogDebug("be", "video.warm.start", map[string]any{"file": filepath.Base(path), "host": urlHost(keys[0])})
 	s.mu.Lock()
 	if s.warming == nil {
 		s.warming = make(map[string]bool)
@@ -1325,18 +1340,17 @@ func (s *Service) warmVideo(videoURL, path string) {
 		LogDebug("be", "video.warm.skip", map[string]any{"file": filepath.Base(path), "reason": "already cached"})
 		return
 	}
-	req, err := http.NewRequest(http.MethodGet, videoURL, nil)
-	if err != nil {
-		LogDebug("be", "video.warm.fail", map[string]any{"file": filepath.Base(path), "error": err.Error()})
-		return
-	}
-	req.Header.Set("User-Agent", userAgent)
-	req.Header.Set("Referer", referer)
-	resp, err := s.client.Do(req)
+	// Give playback a head start: the clip the user is watching owns the link for
+	// the first stretch, then the cache fill uses whatever headroom is left.
+	time.Sleep(warmAfterPlayback)
+
+	resp, wonURL, err := s.openStream(context.Background(), keys, "")
 	if err != nil || resp.StatusCode != http.StatusOK {
-		msg := "status " + http.StatusText(resp.StatusCode)
+		msg := "no usable candidate"
 		if err != nil {
 			msg = err.Error()
+		} else if resp != nil {
+			msg = "status " + http.StatusText(resp.StatusCode)
 		}
 		if resp != nil {
 			resp.Body.Close()
@@ -1345,6 +1359,7 @@ func (s *Service) warmVideo(videoURL, path string) {
 		return
 	}
 	defer resp.Body.Close()
+	LogDebug("be", "video.warm.connected", map[string]any{"file": filepath.Base(path), "host": urlHost(wonURL)})
 	if err := os.MkdirAll(s.videoCacheDir, 0o755); err != nil {
 		LogDebug("be", "video.warm.fail", map[string]any{"file": filepath.Base(path), "error": err.Error()})
 		return
@@ -1396,27 +1411,22 @@ func (s *Service) ServeStream(w http.ResponseWriter, r *http.Request, bvid strin
 		}
 	}
 
-	audioURL, err := s.Resolve(r.Context(), bvid)
+	keys, err := s.ResolveKeys(r.Context(), bvid)
 	if err != nil {
 		http.Error(w, err.Error(), http.StatusBadGateway)
 		return
 	}
-	req, err := http.NewRequestWithContext(r.Context(), http.MethodGet, audioURL, nil)
+	resp, wonURL, err := s.openStream(r.Context(), keys, r.Header.Get("Range"))
 	if err != nil {
-		http.Error(w, err.Error(), http.StatusInternalServerError)
-		return
-	}
-	req.Header.Set("User-Agent", userAgent)
-	req.Header.Set("Referer", referer)
-	if rng := r.Header.Get("Range"); rng != "" {
-		req.Header.Set("Range", rng)
-	}
-	resp, err := s.client.Do(req)
-	if err != nil {
+		LogDebug("be", "audio.upstream.error", map[string]any{"bvid": bvid, "error": err.Error(), "candidates": len(keys)})
 		http.Error(w, err.Error(), http.StatusBadGateway)
 		return
 	}
 	defer resp.Body.Close()
+	LogDebug("be", "audio.upstream.response", map[string]any{
+		"bvid": bvid, "status": resp.StatusCode, "host": urlHost(wonURL),
+		"contentLength": resp.ContentLength, "candidates": len(keys),
+	})
 
 	for _, h := range []string{"Content-Length", "Content-Range", "Accept-Ranges"} {
 		if v := resp.Header.Get(h); v != "" {
@@ -1482,17 +1492,13 @@ func (s *Service) warm(bvid string) {
 	if _, err := os.Stat(path); err == nil {
 		return // already there
 	}
-	audioURL, err := s.Resolve(context.Background(), bvid)
+	keys, err := s.ResolveKeys(context.Background(), bvid)
 	if err != nil {
 		return
 	}
-	req, err := http.NewRequest(http.MethodGet, audioURL, nil)
-	if err != nil {
-		return
-	}
-	req.Header.Set("User-Agent", userAgent)
-	req.Header.Set("Referer", referer)
-	resp, err := s.client.Do(req)
+	// 与视频一样：让正在播放的那一路先拿走带宽，后台补缓存稍后再来。
+	time.Sleep(warmAfterPlayback)
+	resp, _, err := s.openStream(context.Background(), keys, "")
 	if err != nil || resp.StatusCode != http.StatusOK {
 		if resp != nil {
 			resp.Body.Close()

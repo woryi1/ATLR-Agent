@@ -37,6 +37,13 @@ Grab either file from the [latest release][releases]:
 
 SHA-256 files are published next to both. The installers are not code-signed, so Windows SmartScreen may warn on first run.
 
+## What this build adds
+
+- **Cloud tools** — DeepSeek search, page fetch, document parsing and OCR, plus speech synthesis (DeepSeek, MiniMax and any OpenAI-compatible endpoint). Channels are auto-detected from the endpoints you already configured, so there is no per-vendor checklist. Every capability can be switched globally and overridden per model: a local model can keep OCR off while a cloud model keeps it on.
+- **Voice in the chat** — read one reply aloud or stop it, or turn on auto-read for a single chat. Voice and speed are per-chat; default voice, format and streaming live in Settings → Cloud.
+- **Bilibili player without stalls** — CDN candidates are raced instead of retried in order, redirects are handled explicitly, and background caching waits for playback to settle, so one slow node no longer holds up a track.
+- **Desktop shell** — repaint and probe fixes for the window returning from the tray.
+
 ## Build from source
 
 Requires Go 1.25+, Node 22 (for the web UI) and, for the installer only, Inno Setup 6.
