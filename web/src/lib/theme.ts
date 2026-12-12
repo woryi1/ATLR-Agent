@@ -35,11 +35,13 @@ const ANIM_KEY = storageKey('startupAnim')
 const DEFAULT_PACK = 'azure'
 
 // The first-run experience this rebuild ships: the 少女 (blossom) palette in
-// dark mode with the first built-in wallpaper. Only used while the server has
-// no persisted selection — after that, the user's own choice wins.
+// dark mode with the animated wallpaper ("glavo", artwork by glavo, the author
+// of HMCL). It is only used while the server has no persisted selection —
+// after that, the user's own choice wins, including turning the video off.
 const FIRST_RUN_MODE: ThemeMode = 'dark'
 const FIRST_RUN_PACK = 'blossom'
-const FIRST_RUN_BACKGROUND: BackgroundID = 'bloom'
+const FIRST_RUN_BACKGROUND: BackgroundID = ''
+const FIRST_RUN_BACKGROUND_VIDEO: BackgroundVideoID = 'sakura'
 
 // Ids this app has shipped under a different name. A stored value listed here
 // is read as its current id, so a user keeps the pack they chose across a
@@ -402,9 +404,14 @@ function styleLayer(
     const src = `/api/backgrounds/video/${encodeURIComponent(videoID)}`
     if (v.getAttribute('src') !== src) v.src = src
     // A hidden window keeps decoding a 1080p loop for pixels nobody sees.
-    // Pause while hidden and resume on the way back.
+    // Pause while hidden and resume on the way back. play() is typed as a
+    // promise, but jsdom and older engines return undefined — guard it so a
+    // failed autoplay can never take the whole layer down.
     if (document.hidden) v.pause()
-    else v.play().catch(() => {})
+    else {
+      const started = v.play() as Promise<void> | undefined
+      if (started && typeof started.catch === 'function') started.catch(() => {})
+    }
     return
   }
   const img = el as HTMLImageElement
@@ -608,7 +615,7 @@ export function initTheme(): void {
 // be honoured once its stylesheet is linked). The server copy wins when one
 // exists — that is what makes the theme migrate with the Data directory; when
 // nothing is persisted yet, this is a genuine first run, and it lands on the
-// rebuild's defaults: 少女 (blossom) in dark mode with the first wallpaper.
+// rebuild's defaults: 少女 (blossom) in dark mode with the animated wallpaper.
 // A failure here leaves the boot state untouched — same reasoning as
 // loadUserPacks.
 export async function loadThemeSelection(): Promise<void> {
@@ -639,7 +646,7 @@ export async function loadThemeSelection(): Promise<void> {
     currentMode = FIRST_RUN_MODE
     currentPack = normalizePack(FIRST_RUN_PACK) || DEFAULT_PACK
     currentBackground = FIRST_RUN_BACKGROUND
-    currentBgVideo = ''
+    currentBgVideo = FIRST_RUN_BACKGROUND_VIDEO
     currentBgVideoSound = false
     currentStartupAnim = true
     currentBgFit = 'cover'

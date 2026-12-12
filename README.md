@@ -1,6 +1,6 @@
 <div align="center">
 
-<img src="landing/atlr-ui.jpg" alt="ATLR-Agent interface" width="100%">
+![ATLR-Agent interface](landing/atlr-ui.jpg)
 
 # ATLR-Agent
 
@@ -32,8 +32,6 @@ It is not written from scratch. The base is the MIT-licensed [Octo](https://gith
 
 ## The interface
 
-![ATLR-Agent main window](landing/atlr-ui.jpg)
-
 Sessions and entry points on the left (**New chat / Scheduled tasks / Light apps / More**), the conversation in the middle, a static or animated wallpaper behind the whole app, and a permanent status row at the bottom with the model, read-aloud toggle, cache, context usage and permission mode. Both this picture and the [demo video](landing/atlr-demo.mp4) are real screen recordings — no mockup.
 
 ## What it can do
@@ -57,7 +55,7 @@ Sessions and entry points on the left (**New chat / Scheduled tasks / Light apps
 
 - **Scheduled tasks** — let it work on a timetable (a morning file sweep, a recurring data pull) in its own session, with results you can read afterwards.
 - **Light apps** — ask for a small tool in chat (counter, checklist, board); it comes back as a clickable card, no separate project.
-- **Wallpapers and looks** — static wallpaper, animated sakura wallpaper, theme palettes, a daily quote.
+- **Wallpapers and looks** — the default is the animated "glavo" wallpaper (artwork by glavo), and you can swap it for a still image or your own; theme palettes and a daily quote come with it.
 - **Music player** — Bilibili playback with a waveform; CDN candidates are raced instead of retried in order, so one slow node cannot stall a track.
 - **Voice** — read a single reply aloud or stop it, or enable auto-read per chat; voice and speed remembered per chat. TTS works with DeepSeek, MiniMax and any OpenAI-compatible endpoint.
 - **Cloud tools** — search, page fetch, document parsing, OCR and speech synthesis, auto-detected from the endpoints you already configured, switchable globally or per model.
@@ -103,9 +101,16 @@ Do not hand-roll `go build`: without `-H windowsgui` you get a console window, w
 - **Artwork** — wallpapers, illustrations, parts of the boot animation and the demo video come from the internet, from friends, or are adapted from upstream. Under deadline pressure no proper source ledger was kept, and **many origins can no longer be traced**.
 - **Music and lyrics** — fetched online through Bilibili's public endpoints; copyright stays with Bilibili and the respective rights holders. This project only plays them locally and caches temporarily; nothing is uploaded, redistributed or resold.
 - **Third-party code and icons** — see `go.mod`, `web/package.json` and `NOTICE.md`; each keeps its own license.
+- **The "glavo" animated wallpaper** — artwork by **glavo**; see the special thanks below.
 - **What MIT covers** — `LICENSE.txt` covers **code only**, not the assets above. The docs do not spell this out everywhere yet; that is being fixed.
 
 If your work appears here without credit, contact me or open an Issue — it will be credited or removed.
+
+## Special thanks
+
+**glavo** — author of [HMCL](https://github.com/HMCL-dev/HMCL) (Hello Minecraft! Launcher). The artwork behind the built-in animated wallpaper "glavo" is his. He is a genuinely great developer and HMCL is a genuinely great launcher — **go use it**: <https://github.com/HMCL-dev/HMCL>.
+
+If that wallpaper makes this project look better, the credit is his; if he ever wants it gone from the repository, it goes immediately.
 
 ## Upstream and license
 

@@ -3,7 +3,7 @@ import { join } from 'node:path'
 import { describe, it, expect, beforeEach, vi } from 'vitest'
 import {
   getPack, setPack, PACKS, packs, loadUserPacks,
-  initTheme, loadThemeSelection, getBackgroundAppearance, getMode, getBackground, getStartupAnim,
+  initTheme, loadThemeSelection, getBackgroundAppearance, getMode, getBackground, getBackgroundVideo, getStartupAnim,
 } from './theme'
 import { listThemes, getThemeSelection, saveThemeSelection } from './api'
 import { get } from 'svelte/store'
@@ -412,7 +412,9 @@ describe('loadThemeSelection', () => {
     await loadThemeSelection()
 
     expect(getMode()).toBe('dark')
-    expect(getBackground()).toBe('bloom')
+    // First run lands on the animated wallpaper ("glavo"), not a still image.
+    expect(getBackground()).toBe('')
+    expect(getBackgroundVideo()).toBe('sakura')
     // First run seeds the splash on: the server-side `configured` gate (not
     // this default) is what keeps the very first launch from playing it.
     expect(getStartupAnim()).toBe(true)
