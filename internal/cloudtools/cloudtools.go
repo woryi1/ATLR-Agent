@@ -322,20 +322,23 @@ type Channel struct {
 // the user configures a model endpoint once and speech appears if that vendor
 // speaks audio.
 func (c *Client) Channels() []Channel {
-	var out []Channel
+	out := []Channel{}
 	for _, ep := range c.ttsCandidates() {
 		out = append(out, Channel{
 			Provider:   ep.Provider,
 			EndpointID: ep.ID,
-			Label:      channelLabel(ep.Provider),
+			Label:      channelLabel(ep),
 			Voice:      defaultVoice(ep.Provider),
 		})
 	}
 	return out
 }
 
-func channelLabel(provider string) string {
-	switch provider {
+// channelLabel names a speech family for the settings panel. An unknown vendor
+// only appears when the user pinned it by hand, so the label carries the
+// endpoint id instead of a bare provider slug.
+func channelLabel(ep Endpoint) string {
+	switch ep.Provider {
 	case ProviderDeepSeek:
 		return "DeepSeek TTS"
 	case ProviderMinimax:
@@ -343,7 +346,7 @@ func channelLabel(provider string) string {
 	case ProviderOpenAI:
 		return "OpenAI-compatible TTS"
 	}
-	return provider
+	return ep.ID + " (OpenAI-compatible)"
 }
 
 func defaultVoice(provider string) string {
@@ -365,7 +368,10 @@ func (c *Client) ttsCandidates() []Endpoint {
 		if c.settings.EndpointID != "" && ep.ID != c.settings.EndpointID {
 			continue
 		}
-		if !speaksAudio(ep) {
+		if !speaksAudio(ep) && ep.ID != c.settings.EndpointID {
+			// An endpoint nobody flagged as audio-capable is skipped — unless the
+			// user pinned it by hand, which is the escape hatch for vendors whose
+			// speech API we don't know by heart (they get the OpenAI shape).
 			continue
 		}
 		if c.settings.Provider != "" && ep.Provider != c.settings.Provider {
@@ -444,12 +450,17 @@ func (c *Client) speak(ctx context.Context, text string, w io.Writer) (Speech, e
 		case ProviderOpenAI:
 			sp, err = c.speakOpenAI(ctx, ep, text, w)
 		default:
+			if ep.ID == c.settings.EndpointID {
+				// Hand-pinned endpoint of an unknown vendor: try the OpenAI shape.
+				sp, err = c.speakOpenAI(ctx, ep, text, w)
+				break
+			}
 			continue
 		}
 		if err == nil {
 			return sp, nil
 		}
-		errs = append(errs, fmt.Sprintf("%s: %v", channelLabel(ep.Provider), err))
+		errs = append(errs, fmt.Sprintf("%s: %v", channelLabel(ep), err))
 	}
 	return Speech{}, fmt.Errorf("tts: every channel failed (%s)", strings.Join(errs, "; "))
 }
@@ -617,13 +628,19 @@ func (c *Client) speakOpenAI(ctx context.Context, ep Endpoint, text string, w io
 	if c.settings.Model != "" {
 		models = []string{c.settings.Model}
 	}
+	base := baseURLFor(ep)
+	if base == "" {
+		// Only a hand-pinned endpoint can reach this: every spoken family has a
+		// default host. Saying so beats a bare "unsupported protocol scheme".
+		return Speech{}, fmt.Errorf("endpoint %q has no base_url — cloud TTS needs the vendor's own speech base URL", ep.ID)
+	}
 	var lastErr error
 	for _, model := range models {
 		body := map[string]any{"model": model, "input": text, "voice": voice, "response_format": format}
 		if c.settings.Speed > 0 {
 			body["speed"] = c.settings.Speed
 		}
-		sp, err := c.postAudio(ctx, ep, baseURLFor(ep)+"/v1/audio/speech", body, mimeForFormat(format), ProviderOpenAI, voice, w)
+		sp, err := c.postAudio(ctx, ep, base+"/v1/audio/speech", body, mimeForFormat(format), ProviderOpenAI, voice, w)
 		if err == nil {
 			return sp, nil
 		}

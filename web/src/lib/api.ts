@@ -1254,6 +1254,9 @@ export interface EndpointModel {
   // Per-model connection overrides; empty/absent inherits the endpoint's own.
   base_url?: string
   protocol?: string
+  // Per-model cloud-capability override. Every field is tri-state: absent
+  // inherits the global switch in Settings → 云能力.
+  capabilities?: CapabilitySettings
 }
 export interface EndpointConfig {
   id: string
@@ -1302,6 +1305,7 @@ export interface EndpointModelInput {
   rpm?: number
   base_url?: string
   protocol?: string
+  capabilities?: CapabilitySettings
 }
 
 export interface EndpointConfigInput {
@@ -1366,6 +1370,9 @@ export interface EndpointModelOpts {
   rpm?: number
   baseUrl?: string
   protocol?: string
+  // Omit to keep the model's stored override (the server's pointer rule);
+  // send {} to clear it back to "inherit the global switches".
+  capabilities?: CapabilitySettings
 }
 
 export async function addEndpointModel(id: string, model: string, vision: boolean, opts: EndpointModelOpts = {}): Promise<EndpointMutationResult> {
@@ -1378,8 +1385,79 @@ export async function addEndpointModel(id: string, model: string, vision: boolea
       rpm: opts.rpm,
       base_url: opts.baseUrl,
       protocol: opts.protocol,
+      capabilities: opts.capabilities,
     }),
   })
+}
+
+// ─── Cloud capabilities (search / fetch / parse / OCR / TTS) ────────────────
+//
+// Mirrors config.CapabilitySettings: each field is tri-state, and "absent"
+// means "inherit the level above" — the model inherits the global block, which
+// inherits the built-in default (on). Nothing here is a vendor checklist: the
+// server auto-detects which endpoints can actually serve each capability and
+// reports that in `channels` / `deepseek`.
+
+export interface CapabilitySettings {
+  search?: boolean
+  fetch?: boolean
+  parse?: boolean
+  ocr?: boolean
+  tts?: boolean
+}
+
+export type CapabilityName = 'search' | 'fetch' | 'parse' | 'ocr' | 'tts'
+
+export interface TTSSettings {
+  // Master switch; absent means on.
+  enabled?: boolean
+  // Pin a channel family ("deepseek" | "minimax" | "openai") or leave empty
+  // for auto-detection order.
+  provider?: string
+  // Pin one configured endpoint as the speech channel.
+  endpoint_id?: string
+  voice?: string
+  model?: string
+  format?: string
+  stream?: boolean
+  speed?: number
+  auto_read?: boolean
+}
+
+export interface TTSChannel {
+  provider: string
+  endpoint_id: string
+  label: string
+  voice: string
+}
+
+export interface CapabilitiesResponse {
+  capabilities: CapabilitySettings
+  tts: TTSSettings
+  channels: TTSChannel[]
+  models: string[]
+  // True when a DeepSeek endpoint is configured — the tool APIs (search /
+  // fetch / parse / OCR) ride on it.
+  deepseek: boolean
+  // True when a vision helper model is configured (OCR fallback for images).
+  vision_ocr: boolean
+}
+
+export async function getCapabilities(): Promise<CapabilitiesResponse> {
+  return request<CapabilitiesResponse>('/api/capabilities')
+}
+
+export async function updateCapabilities(update: { capabilities?: CapabilitySettings; tts?: TTSSettings }): Promise<CapabilitiesResponse> {
+  return request<CapabilitiesResponse>('/api/capabilities', { method: 'PUT', ...json(update) })
+}
+
+// Synthesises one clip on the auto-detected speech channel and hands back the
+// audio as a Blob for direct playback. The server sets X-TTS-Provider so the
+// caller can say which channel answered.
+export async function ttsSpeak(text: string, opts: { voice?: string; format?: string } = {}): Promise<{ blob: Blob; provider: string }> {
+  const res = await fetch('/api/tts/speak', { method: 'POST', ...json({ text, ...opts }) })
+  if (!res.ok) throw new Error(await readErrorMessage(res, `${res.status} ${res.statusText}`))
+  return { blob: await res.blob(), provider: res.headers.get('X-TTS-Provider') ?? '' }
 }
 
 // Asks a saved Custom OpenAI-compatible endpoint which model ids it serves

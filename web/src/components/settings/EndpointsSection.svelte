@@ -267,6 +267,48 @@
     rpmText = m.rpm ? String(m.rpm) : ''
     baseUrlText = m.base_url ?? ''
     protoText = m.protocol ?? ''
+    capDraft = seedCaps(m)
+  }
+
+  // ── per-model capability overrides ─────────────────────────────────────────
+  // Each capability is tri-state: inherit the global switch in Settings → 云能力,
+  // force on, or force off. This is what lets a local text-only model keep OCR
+  // off while the cloud model beside it keeps it on — one config, no second tool
+  // list. The write goes through the model upsert with only `capabilities` set,
+  // so window/rpm/overrides are preserved by the server's pointer rule.
+  const CAP_NAMES = ['search', 'fetch', 'parse', 'ocr', 'tts'] as const
+  const CAP_LABELS: Record<string, string> = {
+    search: 'cap.search',
+    fetch: 'cap.fetch',
+    parse: 'cap.parse',
+    ocr: 'cap.ocr',
+    tts: 'cap.tts',
+  }
+  let capDraft = $state<Record<string, 'inherit' | 'on' | 'off'>>({})
+
+  // How many capabilities this model pins explicitly (0 = inherits the global
+  // switches entirely). Drives the ⚙ badge on the model chip.
+  function capOverrideCount(m: api.EndpointModel): number {
+    return CAP_NAMES.filter((n) => m.capabilities?.[n] !== undefined).length
+  }
+
+  function seedCaps(m: api.EndpointModel): Record<string, 'inherit' | 'on' | 'off'> {    const out: Record<string, 'inherit' | 'on' | 'off'> = {}
+    for (const name of CAP_NAMES) {
+      const v = m.capabilities?.[name]
+      out[name] = v === undefined ? 'inherit' : v ? 'on' : 'off'
+    }
+    return out
+  }
+
+  function setModelCap(ep: EndpointConfig, m: api.EndpointModel, name: string, value: string) {
+    capDraft = { ...capDraft, [name]: value as 'inherit' | 'on' | 'off' }
+    const caps: api.CapabilitySettings = {}
+    for (const n of CAP_NAMES) {
+      const v = capDraft[n]
+      if (v === 'on') caps[n] = true
+      if (v === 'off') caps[n] = false
+    }
+    run(() => api.addEndpointModel(ep.id, m.model, m.vision, { capabilities: caps }))
   }
 
   function submitEditWindow(ep: EndpointConfig, m: api.EndpointModel) {
@@ -700,6 +742,12 @@
                 {#if m.base_url || m.protocol}
                   <span class="chip-win mono" title={m.base_url || m.protocol}>◇</span>
                 {/if}
+                {#if capOverrideCount(m) > 0}
+                  <!-- A model whose cloud capabilities were overridden says so,
+                       otherwise "why does this one behave differently?" has no
+                       visible answer without opening the editor. -->
+                  <span class="chip-win mono" title={$t('cap.model_title')}>⚙{capOverrideCount(m)}</span>
+                {/if}
                 <button
                   class="chip-act"
                   class:on-default={isDef}
@@ -810,6 +858,26 @@
                   <button class="add-cancel" title={$t('common.cancel')} onclick={() => (editingWin = null)} disabled={busy}>
                     <iconify-icon icon="ant-design:close-outlined" width="13"></iconify-icon>
                   </button>
+                </div>
+                <!-- 每模型云能力覆盖：继承 / 开 / 关。改完立刻保存，不需要再点
+                     上面的对勾——它只负责窗口/限速那几个字段。 -->
+                <div class="add-row win-row cap-row">
+                  <span class="cap-title">{$t('cap.model_title')}</span>
+                  {#each CAP_NAMES as capName (capName)}
+                    <label class="win-field">
+                      <span>{$t(CAP_LABELS[capName])}</span>
+                      <select
+                        class="add-input cap-select"
+                        value={capDraft[capName] ?? 'inherit'}
+                        onchange={(e) => setModelCap(ep, m, capName, e.currentTarget.value)}
+                        disabled={busy}
+                      >
+                        <option value="inherit">{$t('cap.inherit')}</option>
+                        <option value="on">{$t('cap.on')}</option>
+                        <option value="off">{$t('cap.off')}</option>
+                      </select>
+                    </label>
+                  {/each}
                 </div>
               {/if}
             {/each}
@@ -1046,6 +1114,11 @@
 .win-field {
   display: inline-flex; align-items: center; gap: 6px; font-size: 12px; color: var(--text-secondary);
 }
+/* Capability overrides sit on their own row under the connection editor: five
+   tri-state selects would crowd the fields above, and they save on change. */
+.cap-row { margin-top: 2px; gap: 10px; }
+.cap-title { font-size: 12px; color: var(--text-tertiary); }
+.cap-row .add-input.cap-select { width: auto; min-width: 74px; padding: 0 6px; border-color: var(--border); }
 .vision-check {
   display: inline-flex; align-items: center; gap: 4px; font-size: 12px;
   color: var(--text-secondary); cursor: pointer; white-space: nowrap; margin-top: 2px;

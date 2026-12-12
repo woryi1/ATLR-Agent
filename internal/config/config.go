@@ -946,16 +946,20 @@ func (c Config) capabilityAvailable(name string) bool {
 }
 
 // HasTTSChannel reports whether any configured endpoint can speak one of the
-// auto-detected speech protocols. A Custom endpoint counts only when the user
-// pinned it explicitly (TTS.EndpointID), because a local chat gateway is not
-// necessarily an OpenAI-compatible speech server.
+// auto-detected speech protocols. The set matches cloudtools' adapters exactly
+// (DeepSeek /v1/tools/tts, MiniMax /v1/t2a_v2, the OpenAI /v1/audio/speech
+// shape) — advertising a vendor the client cannot actually reach would put a
+// dead tts_speak tool in front of the model. Any other vendor still works when
+// the user pins it explicitly (TTS.EndpointID): a pinned endpoint is attempted
+// with the OpenAI shape, so an OpenAI-compatible speech server (including a
+// self-hosted relay) needs no code change.
 func (c Config) HasTTSChannel() bool {
 	if !c.TTS.TTSEnabled() {
 		return false
 	}
 	for _, ep := range c.Endpoints {
 		switch ep.Provider {
-		case "deepseek", "minimax", "openai", "glm":
+		case "deepseek", "minimax", "openai":
 			return true
 		}
 		if c.TTS.EndpointID != "" && ep.ID == c.TTS.EndpointID {

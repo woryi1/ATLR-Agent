@@ -1476,6 +1476,12 @@ func (s *Server) buildAgent(sess *agent.Session) *agent.Agent {
 		// doesn't know. Process-wide rather than per-Agent: the readers that
 		// need it (Tool Search, the context gauge) never see this Agent.
 		installFallbackContextWindow(cfg, false)
+		// Cloud search/fetch/OCR/TTS are resolved from this config, and the
+		// capability block in the prompt below is rendered from the same
+		// resolver. Installing it HERE (prepareToolTurn also does, but only
+		// after this function returns) is what lets a toggle made in Settings
+		// reach this turn's prompt text instead of the next one's.
+		installCloudRuntime(cfg)
 	}
 
 	// Refresh the external memory backend from config before reading
@@ -1506,6 +1512,13 @@ func (s *Server) buildAgent(sess *agent.Session) *agent.Agent {
 	// working directory is baked into the prompt and can change under a live
 	// session.
 	srcHash := sourceDirsHash(proj)
+	if cfgErr == nil {
+		// The capability block is part of the frozen prompt, so the resolved
+		// capability set joins the freeze key: flipping one in Settings must
+		// recompose this session's prompt on its next turn, not wait for a new
+		// session (the tools array already follows per turn).
+		srcHash += "|caps:" + capabilitySignature(cfg, model)
+	}
 	if sess.IsComposedFor(model, cwd, srcHash) {
 		a.System, a.LeanSystem = sess.ComposedSystem, sess.ComposedLeanSystem
 	} else {
@@ -3822,7 +3835,7 @@ func (s *Server) runChannelTurns(ctx context.Context, sess *channel.Session, ad 
 
 	cwd, envCtx := s.sessionCwdEnv(sess.Store)
 	sess.Agent.CWD = cwd          // keep tool cwd aligned with the per-session dir the prompt/hooks use
-	cfg, _ := config.LoadCached() // zero value on error (no last-good yet) still resolves correctly via EffectiveCoauthor
+	cfg, cfgErr := config.LoadCached() // zero value on error (no last-good yet) still resolves correctly via EffectiveCoauthor
 	// Super mode, same as buildAgent: resolve it from THIS session's project
 	// (global config only when the session belongs to no project) and
 	// un-freeze a channel session whose frozen prompt disagrees with it, so a
@@ -3844,6 +3857,10 @@ func (s *Server) runChannelTurns(ctx context.Context, sess *channel.Session, ad 
 		sess.Agent.CompactAutoFraction = float64(cfg.CompactAutoPct) / 100.0
 	}
 	installFallbackContextWindow(cfg, false)
+	// Cloud capabilities: same two moves as buildAgent — install the runtime
+	// before composing so the prompt block is current, then fold the resolved set
+	// into the freeze key so a Settings toggle re-freezes this channel session.
+	installCloudRuntime(cfg)
 	// The composed system prompt is frozen the first time a turn builds this
 	// channel session (see Session.SetComposedSystem) — every later turn
 	// reuses the identical string instead of recomposing it, matching the web
@@ -3858,6 +3875,9 @@ func (s *Server) runChannelTurns(ctx context.Context, sess *channel.Session, ad 
 	// into a project in the Web UI picks the change up on its next turn, the
 	// same as a web one.
 	srcHash := sourceDirsHash(proj)
+	if cfgErr == nil {
+		srcHash += "|caps:" + capabilitySignature(cfg, sess.Agent.Model)
+	}
 	if sess.Store.IsComposedFor(sess.Agent.Model, cwd, srcHash) {
 		sess.Agent.System, sess.Agent.LeanSystem = sess.Store.ComposedSystem, sess.Store.ComposedLeanSystem
 	} else {

@@ -80,6 +80,132 @@
     musicModeLoaded = true
     void api.getMusicOpenMode().then(v => { musicOpenSystem = v }).catch(() => {})
   })
+  // ── 云能力（搜索 / 抓取 / 解析 / OCR / 语音）─────────────────────────────────
+  // 这里只有"允不允许"的开关，没有厂商清单：服务端按主人已经配好的端点自动识别
+  // 谁真的能干这件事，识别结果回显在下面，所以换一家厂商不用回来改设置。
+  const CLOUD_CAPS = [
+    { name: 'search', label: 'cap.search', desc: 'cap.search_desc' },
+    { name: 'fetch', label: 'cap.fetch', desc: 'cap.fetch_desc' },
+    { name: 'parse', label: 'cap.parse', desc: 'cap.parse_desc' },
+    { name: 'ocr', label: 'cap.ocr', desc: 'cap.ocr_desc' },
+    { name: 'tts', label: 'cap.tts', desc: 'cap.tts_desc' },
+  ] as const
+  let cloudCaps     = $state<api.CapabilitySettings>({})
+  let cloudTTS      = $state<api.TTSSettings>({})
+  let cloudChannels = $state<api.TTSChannel[]>([])
+  let cloudDeepSeek = $state(false)
+  let cloudVisionOCR = $state(false)
+  let cloudLoaded   = false
+  let cloudLoading  = $state(true)
+  let cloudBusy     = $state(false)
+  let cloudError    = $state('')
+  let ttsSample     = $state('')
+  let ttsPreviewing = $state(false)
+  let ttsAudio: HTMLAudioElement | null = null
+
+  // 已知音色（DeepSeek / OpenAI 的公开音色）。MiniMax 等厂商的音色 id 由主人的
+  // 账号决定，所以只给输入框，不给假选项。
+  const TTS_VOICES: Record<string, string[]> = {
+    deepseek: ['stella', 'tide'],
+    openai: ['alloy', 'echo', 'fable', 'onyx', 'nova', 'shimmer'],
+  }
+
+  async function loadCloud() {
+    try {
+      const r = await api.getCapabilities()
+      cloudCaps = r.capabilities ?? {}
+      cloudTTS = r.tts ?? {}
+      cloudChannels = r.channels ?? []
+      cloudDeepSeek = r.deepseek
+      cloudVisionOCR = r.vision_ocr
+      cloudError = ''
+    } catch (e: any) {
+      cloudLoaded = false
+      cloudError = e?.message ?? String(e)
+    } finally {
+      cloudLoading = false
+    }
+  }
+
+  // A global switch is "on unless explicitly off": absent means the built-in
+  // default, which is on.
+  function capOn(name: api.CapabilityName): boolean {
+    const v = cloudCaps[name]
+    return v === undefined ? true : v
+  }
+
+  // Whether anything can serve this capability right now. The switch stays
+  // visible but disabled with the reason underneath, so "why is this off?"
+  // always has an answer in the panel instead of in a log.
+  function capAvailable(name: api.CapabilityName): boolean {
+    if (name === 'tts') return cloudChannels.length > 0
+    if (name === 'ocr') return cloudDeepSeek || cloudVisionOCR
+    return cloudDeepSeek
+  }
+
+  function capReason(name: api.CapabilityName): string {
+    if (capAvailable(name)) return ''
+    if (name === 'tts') {
+      // The master mute lives in config.yml (tts.enabled); saying so beats a
+      // vague "no channel" when the user hand-turned speech off.
+      if (cloudTTS.enabled === false) return tr('cap.why.tts_master')
+      return tr('cap.why.tts')
+    }
+    if (name === 'ocr') return tr('cap.why.ocr')
+    return tr('cap.why.deepseek')
+  }
+
+  async function saveCloud(patch: { capabilities?: api.CapabilitySettings; tts?: api.TTSSettings } = {}) {
+    cloudBusy = true
+    try {
+      const r = await api.updateCapabilities({
+        capabilities: patch.capabilities ?? cloudCaps,
+        tts: patch.tts ?? cloudTTS,
+      })
+      cloudChannels = r.channels ?? []
+      cloudDeepSeek = r.deepseek
+      cloudError = ''
+    } catch (e: any) {
+      cloudError = e?.message ?? String(e)
+      showToast(cloudError, 'error')
+    } finally {
+      cloudBusy = false
+    }
+  }
+
+  async function setCap(name: api.CapabilityName, value: boolean) {
+    cloudCaps = { ...cloudCaps, [name]: value }
+    await saveCloud()
+  }
+
+  async function setTTS<K extends keyof api.TTSSettings>(key: K, value: api.TTSSettings[K]) {
+    cloudTTS = { ...cloudTTS, [key]: value }
+    await saveCloud()
+  }
+
+  function voiceSuggestions(): string[] {
+    const family = cloudTTS.provider || cloudChannels[0]?.provider || ''
+    return TTS_VOICES[family] ?? []
+  }
+
+  async function previewTTS() {
+    const text = ttsSample.trim() || tr('cap.tts_sample')
+    ttsPreviewing = true
+    try {
+      const { blob, provider } = await api.ttsSpeak(text)
+      const url = URL.createObjectURL(blob)
+      if (!ttsAudio) ttsAudio = new Audio()
+      ttsAudio.src = url
+      ttsAudio.onended = () => URL.revokeObjectURL(url)
+      await ttsAudio.play()
+      showToast(tr('cap.tts_ok').replace('{p}', provider || tr('cap.tts_auto')), 'success')
+    } catch (e: any) {
+      showToast(e?.message ?? tr('cap.tts_fail'), 'error')
+    } finally {
+      ttsPreviewing = false
+    }
+  }
+
   let autostart     = $state(false) // desktop shell only
   let rememberWindowSize = $state(false) // desktop shell only
   let serverOs      = $state('')    // /api/version's os — gates the experimental tab
@@ -93,8 +219,16 @@
   let versionStr    = $state('')
   let loading       = $state(true)
 
-  let cat = $state<'general' | 'endpoints' | 'agent' | 'mobile' | 'experimental' | 'data' | 'about'>('general')
+  let cat = $state<'general' | 'endpoints' | 'cloud' | 'agent' | 'mobile' | 'experimental' | 'data' | 'about'>('general')
   let modalEl = $state<HTMLDivElement | null>(null)
+
+  // 云能力面板是懒加载的：这个弹窗挂在应用根部，没必要为一次没打开的面板付一次
+  // 接口调用。打开分类时才拉一次检测结果（也能反映刚在端点里做的改动）。
+  $effect(() => {
+    if (cat !== 'cloud' || cloudLoaded) return
+    cloudLoaded = true
+    void loadCloud()
+  })
 
   // 数据管理 has its own two-level nav — a list of managed things, and one
   // sub-view per thing — because unlike every other category here it isn't a
@@ -416,6 +550,7 @@
   const categories: { key: typeof cat, icon: string, label: string }[] = $derived([
     { key: 'general',   icon: 'ant-design:sliders-outlined',       label: 'settings.general' },
     { key: 'endpoints', icon: 'ant-design:api-outlined',           label: 'settings.endpoints.title' },
+    { key: 'cloud',     icon: 'ant-design:cloud-outlined',         label: 'settings.cloud' },
     { key: 'agent',     icon: 'ant-design:robot-outlined',         label: 'settings.agent' },
     { key: 'mobile',    icon: 'ant-design:mobile-outlined',        label: 'settings.mobile' },
     // Experimental features (computer-use) need a platform with a substrate —
@@ -1044,6 +1179,176 @@
         {:else if cat === 'endpoints'}
           <EndpointsSection />
 
+        {:else if cat === 'cloud'}
+          {#if cloudLoading}
+            <!-- Before the probe answers, every switch would show its default
+                 "on" and the TTS block would be missing — a flash of a state the
+                 user cannot act on. Wait for the detection result instead. -->
+            <div class="loading-state">{$t('cap.loading')}</div>
+          {:else}
+          <!-- 云能力：只决定"允不允许"，不勾厂商。谁真的能干这件事由服务端按
+               已配置的端点自动识别，结果显示在顶部；不可用的开关保持可见但
+               禁用，理由写在下面，避免"为什么点不动"没有答案。 -->
+          <div class="cloud-status">
+            <div class="cs-line">
+              <iconify-icon icon="ant-design:search-outlined" width="14"></iconify-icon>
+              <span class="cs-key">{$t('cap.detected_tools')}</span>
+              <b class:cs-on={cloudDeepSeek} class:cs-off={!cloudDeepSeek}>
+                {cloudDeepSeek ? 'DeepSeek' : $t('cap.none')}
+              </b>
+            </div>
+            <div class="cs-line">
+              <iconify-icon icon="ant-design:sound-outlined" width="14"></iconify-icon>
+              <span class="cs-key">{$t('cap.detected_voice')}</span>
+              {#if cloudChannels.length > 0}
+                <span class="cs-chips">
+                  {#each cloudChannels as ch (ch.endpoint_id)}
+                    <span class="cs-chip" title={ch.endpoint_id}>{ch.label}</span>
+                  {/each}
+                </span>
+              {:else}
+                <b class="cs-off">{$t('cap.none')}</b>
+              {/if}
+            </div>
+            {#if cloudError}<div class="cs-err">{cloudError}</div>{/if}
+          </div>
+
+          {#each CLOUD_CAPS as c (c.name)}
+            <div class="setrow">
+              <div class="seti">
+                <span class="setl">{$t(c.label)}</span>
+                <span class="setd">{capReason(c.name) || $t(c.desc)}</span>
+              </div>
+              <Switch
+                checked={capOn(c.name)}
+                disabled={cloudBusy || !capAvailable(c.name)}
+                onchange={(v) => setCap(c.name, v)}
+              />
+            </div>
+          {/each}
+
+          {#if capOn('tts') && cloudChannels.length > 0}
+            <div class="cloud-sub">{$t('cap.tts_section')}</div>
+
+            <div class="setrow">
+              <div class="seti">
+                <span class="setl">{$t('cap.channel')}</span>
+                <span class="setd">{$t('cap.channel_desc')}</span>
+              </div>
+              <select class="sinput" value={cloudTTS.endpoint_id ?? ''} onchange={(e) => setTTS('endpoint_id', e.currentTarget.value)}>
+                <option value="">{$t('cap.channel_auto')}</option>
+                {#each cloudChannels as ch (ch.endpoint_id)}
+                  <option value={ch.endpoint_id}>{ch.label} · {ch.endpoint_id}</option>
+                {/each}
+              </select>
+            </div>
+
+            <div class="setrow">
+              <div class="seti">
+                <span class="setl">{$t('cap.voice')}</span>
+                <span class="setd">{$t('cap.voice_desc')}</span>
+              </div>
+              <input
+                class="sinput mono"
+                type="text"
+                list="tts-voice-options"
+                placeholder={cloudChannels[0]?.voice ?? ''}
+                value={cloudTTS.voice ?? ''}
+                onchange={(e) => setTTS('voice', e.currentTarget.value.trim())}
+              />
+              <datalist id="tts-voice-options">
+                {#each voiceSuggestions() as v (v)}
+                  <option value={v}></option>
+                {/each}
+              </datalist>
+            </div>
+
+            <div class="setrow">
+              <div class="seti">
+                <span class="setl">{$t('cap.model')}</span>
+                <span class="setd">{$t('cap.model_desc')}</span>
+              </div>
+              <input
+                class="sinput mono"
+                type="text"
+                placeholder="gpt-4o-mini-tts / speech-2.8-hd"
+                value={cloudTTS.model ?? ''}
+                onchange={(e) => setTTS('model', e.currentTarget.value.trim())}
+              />
+            </div>
+
+            <div class="setrow">
+              <div class="seti">
+                <span class="setl">{$t('cap.format')}</span>
+                <span class="setd">{$t('cap.format_desc')}</span>
+              </div>
+              <select class="sinput" value={cloudTTS.format ?? ''} onchange={(e) => setTTS('format', e.currentTarget.value)}>
+                <option value="">{$t('cap.format_auto')}</option>
+                <option value="wav">wav</option>
+                <option value="mp3">mp3</option>
+                <option value="pcm">pcm</option>
+              </select>
+            </div>
+
+            <div class="setrow">
+              <div class="seti">
+                <span class="setl">{$t('cap.speed')}</span>
+                <span class="setd">{$t('cap.speed_desc')}</span>
+              </div>
+              <input
+                class="sinput"
+                type="number"
+                min="0.5"
+                max="2"
+                step="0.1"
+                value={cloudTTS.speed && cloudTTS.speed > 0 ? cloudTTS.speed : ''}
+                placeholder="1.0"
+                onchange={(e) => setTTS('speed', Number(e.currentTarget.value) || 0)}
+              />
+            </div>
+
+            <div class="setrow">
+              <div class="seti">
+                <span class="setl">{$t('cap.stream')}</span>
+                <span class="setd">{$t('cap.stream_desc')}</span>
+              </div>
+              <Switch checked={cloudTTS.stream !== false} disabled={cloudBusy} onchange={(v) => setTTS('stream', v)} />
+            </div>
+
+            <div class="setrow">
+              <div class="seti">
+                <span class="setl">{$t('cap.autoread')}</span>
+                <span class="setd">{$t('cap.autoread_desc')}</span>
+              </div>
+              <Switch checked={cloudTTS.auto_read === true} disabled={cloudBusy} onchange={(v) => setTTS('auto_read', v)} />
+            </div>
+
+            <div class="setrow">
+              <div class="seti">
+                <span class="setl">{$t('cap.preview')}</span>
+                <span class="setd">{$t('cap.preview_desc')}</span>
+              </div>
+              <div class="cs-preview">
+                <input
+                  class="sinput"
+                  type="text"
+                  placeholder={$t('cap.sample_placeholder')}
+                  bind:value={ttsSample}
+                />
+                <button class="link-btn" onclick={previewTTS} disabled={ttsPreviewing || cloudBusy}>
+                  {ttsPreviewing ? $t('cap.previewing') : $t('cap.preview_btn')}
+                </button>
+              </div>
+            </div>
+          {/if}
+
+          <p class="cloud-hint">{$t('cap.per_model_hint')}</p>
+          <button class="link-btn cloud-goto" onclick={() => { cat = 'endpoints' }}>
+            <iconify-icon icon="ant-design:arrow-right-outlined" width="12"></iconify-icon>
+            {$t('cap.goto_endpoints')}
+          </button>
+          {/if}
+
         {:else if cat === 'agent'}
           <div class="setrow">
             <div class="seti">
@@ -1510,6 +1815,34 @@
 }
 select.sinput { cursor: pointer; }
 .sinput:focus { border-color: var(--blue-6); box-shadow: 0 0 0 2px var(--focus-ring); }
+
+/* ── 云能力 panel ─────────────────────────────────────────────────────────── */
+/* One status card first: which endpoints answered the capability probe. Every
+   switch below it is then either actionable or explained, never dead-silent. */
+.cloud-status {
+  display: flex; flex-direction: column; gap: 6px;
+  margin: 4px 2px 8px; padding: 12px 14px;
+  background: var(--bg-table-header); border: 1px solid var(--border-secondary);
+  border-radius: var(--radius-card);
+}
+.cs-line { display: flex; align-items: center; gap: 8px; font-size: 12.5px; color: var(--text-secondary); flex-wrap: wrap; }
+.cs-key { color: var(--text-tertiary); }
+.cs-on { color: var(--success); font-weight: 600; }
+.cs-off { color: var(--text-tertiary); font-weight: 600; }
+.cs-chips { display: flex; flex-wrap: wrap; gap: 6px; }
+.cs-chip {
+  padding: 1px 8px; border-radius: 999px; font-size: 11.5px;
+  background: var(--bg-container); border: 1px solid var(--border-secondary); color: var(--text-secondary);
+}
+.cs-err { font-size: 12px; color: var(--error); }
+.cloud-sub {
+  margin: 18px 2px 2px; font-size: 12px; font-weight: 600; letter-spacing: 0.02em;
+  color: var(--text-tertiary); text-transform: uppercase;
+}
+.cs-preview { display: flex; align-items: center; gap: 10px; flex: 0 0 auto; }
+.cs-preview .sinput { width: 200px; }
+.cloud-hint { margin: 14px 2px 0; font-size: 12px; line-height: 1.5; color: var(--text-tertiary); }
+.cloud-goto { display: inline-flex; align-items: center; gap: 4px; margin-top: 6px; }
 
 /* ── animated wallpaper preview ───────────────────────────────────────────── */
 .bg-video-thumb {

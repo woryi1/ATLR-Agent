@@ -353,6 +353,12 @@ type endpointModelJSON struct {
 	// omitempty): an empty array means "no model declared anything", which the
 	// UI reads as "fall back to the full ladder".
 	ReasoningEfforts []string `json:"reasoning_efforts"`
+	// Capabilities is this model's per-capability override (search/fetch/parse/
+	// ocr/tts). Each field is tri-state: absent inherits the global switch, so
+	// the UI can render 继承 / 开 / 关 per capability. Always present (possibly
+	// {}): an empty object means "this model inherits everything", which is the
+	// only state an older config can be in.
+	Capabilities config.CapabilitySettings `json:"capabilities"`
 }
 
 // validModelProtocol reports whether p is a wire format a per-model override
@@ -396,31 +402,29 @@ func (s *Server) handleGetEndpoints(w http.ResponseWriter, r *http.Request) {
 		VisionHelper: cfg.VisionHelper,
 	}
 	for _, ep := range cfg.Endpoints {
-		em := endpointConfigJSON{
-			ID:        ep.ID,
-			Name:      ep.Name,
-			Provider:  ep.Provider,
-			BaseURL:   ep.BaseURL,
-			Protocol:  ep.Protocol,
-			HasAPIKey: ep.APIKey != "",
-			APIKeyEnv: apiKeyEnvInEffect(ep.Provider),
-			Models:    make([]endpointModelJSON, 0, len(ep.Models)),
-			Headers:   ep.Headers,
-		}
-		for _, m := range ep.Models {
-			em.Models = append(em.Models, endpointModelJSON{
-				Model:            m.Model,
-				ContextWindow:    m.ContextWindow,
-				Vision:           m.Vision,
-				RPM:              m.RPM,
-				BaseURL:          m.BaseURL,
-				Protocol:         m.Protocol,
-				ReasoningEfforts: effectiveReasoningEfforts(ep, m),
-			})
-		}
-		out.Endpoints = append(out.Endpoints, em)
+		out.Endpoints = append(out.Endpoints, endpointConfigToJSON(ep))
 	}
 	writeJSON(w, http.StatusOK, out)
+}
+
+// endpointConfigToJSON is endpointToJSON in the read shape. Both the GET list
+// and the CRUD responses go through one projection, so a field added to the
+// model row cannot land in one and silently vanish from the other — per-model
+// capabilities shipped broken that way (written, stored, and then dropped on
+// the way back out).
+func endpointConfigToJSON(ep config.Endpoint) endpointConfigJSON {
+	j := endpointToJSON(ep)
+	return endpointConfigJSON{
+		ID:        j.ID,
+		Name:      j.Name,
+		Provider:  j.Provider,
+		BaseURL:   j.BaseURL,
+		Protocol:  j.Protocol,
+		HasAPIKey: j.HasAPIKey,
+		APIKeyEnv: j.APIKeyEnv,
+		Models:    j.Models,
+		Headers:   j.Headers,
+	}
 }
 
 // ─── PUT /api/config/show_reasoning ─────────────────────────────────────────
@@ -914,6 +918,10 @@ type endpointModelIn struct {
 	Protocol         *string   `json:"protocol,omitempty"`
 	ReasoningEfforts *[]string `json:"reasoning_efforts,omitempty"`
 	Vision           bool      `json:"vision"`
+	// Capabilities follows the same pointer rule as the fields above: omitted
+	// preserves whatever config.yml holds, a present object replaces the model's
+	// override wholesale (all-nil fields = inherit the global switches again).
+	Capabilities *config.CapabilitySettings `json:"capabilities,omitempty"`
 }
 
 type updateEndpointRequest struct {
@@ -966,9 +974,32 @@ func endpointToJSON(ep config.Endpoint) endpointJSONOut {
 			BaseURL:          m.BaseURL,
 			Protocol:         m.Protocol,
 			ReasoningEfforts: effectiveReasoningEfforts(ep, m),
+			Capabilities:     m.Capabilities,
 		})
 	}
 	return out
+}
+
+// modelCapabilitiesFor applies the pointer rule to a per-model capability
+// block: an omitted block keeps whatever the model already declared in
+// config.yml (so a form that knows nothing about capabilities cannot wipe a
+// hand-set override), a present one replaces it wholesale.
+func modelCapabilitiesFor(cfg *config.Config, epID, model string, in *config.CapabilitySettings) config.CapabilitySettings {
+	if in != nil {
+		return *in
+	}
+	for _, ep := range cfg.Endpoints {
+		if ep.ID != epID {
+			continue
+		}
+		for _, m := range ep.Models {
+			if m.Model == model {
+				return m.Capabilities
+			}
+		}
+		break
+	}
+	return config.CapabilitySettings{}
 }
 
 // handleCreateEndpoint: POST /api/config/endpoints
@@ -1037,7 +1068,11 @@ func (s *Server) handleCreateEndpoint(w http.ResponseWriter, r *http.Request) {
 			if m.ReasoningEfforts != nil {
 				efforts = config.OrderReasoningEfforts(*m.ReasoningEfforts)
 			}
-			ep.Models = append(ep.Models, config.EndpointModel{Model: m.Model, ContextWindow: contextWindow, Vision: m.Vision, RPM: rpm, BaseURL: baseURL, Protocol: protocol, ReasoningEfforts: efforts})
+			caps := config.CapabilitySettings{}
+			if m.Capabilities != nil {
+				caps = *m.Capabilities
+			}
+			ep.Models = append(ep.Models, config.EndpointModel{Model: m.Model, ContextWindow: contextWindow, Vision: m.Vision, RPM: rpm, BaseURL: baseURL, Protocol: protocol, ReasoningEfforts: efforts, Capabilities: caps})
 		}
 		cfg.UpsertEndpoint(ep)
 		created = ep
@@ -1313,7 +1348,8 @@ func (s *Server) handleAddEndpointModel(w http.ResponseWriter, r *http.Request) 
 				break
 			}
 		}
-		if err := cfg.UpsertModel(id, config.EndpointModel{Model: req.Model, ContextWindow: contextWindow, Vision: req.Vision, RPM: rpm, BaseURL: baseURL, Protocol: protocol, ReasoningEfforts: efforts}); err != nil {
+		caps := modelCapabilitiesFor(cfg, id, req.Model, req.Capabilities)
+		if err := cfg.UpsertModel(id, config.EndpointModel{Model: req.Model, ContextWindow: contextWindow, Vision: req.Vision, RPM: rpm, BaseURL: baseURL, Protocol: protocol, ReasoningEfforts: efforts, Capabilities: caps}); err != nil {
 			return err
 		}
 		for _, ep := range cfg.Endpoints {

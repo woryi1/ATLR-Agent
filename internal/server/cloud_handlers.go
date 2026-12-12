@@ -40,6 +40,24 @@ func cloudToolsSettings(t config.TTSSettings) cloudtools.Settings {
 	}
 }
 
+// capabilitySignature renders one model's resolved capability set as a stable
+// string. It joins the system-prompt freeze key: the "Cloud capabilities" block
+// is baked into the frozen prompt, so a Settings toggle has to change that key
+// or the block would only refresh in a brand-new session.
+func capabilitySignature(cfg config.Config, model string) string {
+	caps := cfg.ModelCapabilities(model)
+	var b strings.Builder
+	for _, name := range config.CapabilityNames() {
+		b.WriteString(name)
+		if caps[name] {
+			b.WriteString("=1;")
+		} else {
+			b.WriteString("=0;")
+		}
+	}
+	return b.String()
+}
+
 // turnManifest merges the MCP manifest with the cloud-capability block so both
 // reach the system prompt through the existing mcpTools layer.
 func turnManifest(mcp, model string) string {

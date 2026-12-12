@@ -72,6 +72,7 @@
     lightapps,
     lightappURL,
     scrollToBottomToken,
+    settingsModalOpen,
     setSessionTitle,
   } from '../lib/stores'
   import { ws, wsState, wsReconnect } from '../lib/ws'
@@ -219,6 +220,79 @@ import QuestionModal from '../components/overlays/QuestionModal.svelte'
   let artifactCount  = $derived($artifacts.length)
   let wsDisconnected = $derived($wsState === 'disconnected')
   let showReasoning  = $derived($chatShowReasoning[$activeSessionId ?? ''] ?? currentSession?.show_reasoning ?? true)
+
+  // ── 云语音（朗读）──────────────────────────────────────────────────────────
+  // 只有服务端真的检测到语音通道时才出按钮：否则一点必然失败，等于给用户一个
+  // 坏开关。能力接口取不到（更旧的服务端）就当没有语音。
+  let ttsReady     = $state(false)
+  let ttsAutoRead  = $state(false)
+  let ttsVoice     = $state('')
+  let speakingId   = $state<string | null>(null)
+  let ttsLoadingId = $state<string | null>(null)
+  let ttsAudio: HTMLAudioElement | null = null
+
+  async function loadTTS() {
+    try {
+      const r = await api.getCapabilities()
+      const caps = r.capabilities ?? {}
+      ttsReady = caps.tts !== false && (r.channels ?? []).length > 0
+      ttsAutoRead = r.tts?.auto_read === true
+      ttsVoice = r.tts?.voice ?? ''
+    } catch {
+      ttsReady = false
+    }
+  }
+
+  // 挂载时读一次，之后每次关掉设置面板再读一次：主人在设置里打开自动朗读或换了
+  // 音色，回到聊天就该立刻生效，不该等重启。
+  $effect(() => {
+    if ($settingsModalOpen) return
+    void loadTTS()
+  })
+
+  function stopSpeech() {
+    if (ttsAudio) {
+      ttsAudio.pause()
+      ttsAudio.src = ''
+    }
+    speakingId = null
+  }
+
+  async function speakText(id: string, text: string) {
+    const body = (text ?? '').trim()
+    if (!body) return
+    // Second click on the same message stops it — the icon flips to pause, so
+    // it has to behave like one.
+    if (speakingId === id) { stopSpeech(); return }
+    stopSpeech()
+    ttsLoadingId = id
+    try {
+      const { blob } = await api.ttsSpeak(body, ttsVoice ? { voice: ttsVoice } : {})
+      const url = URL.createObjectURL(blob)
+      if (!ttsAudio) ttsAudio = new Audio()
+      ttsAudio.src = url
+      ttsAudio.onended = () => { URL.revokeObjectURL(url); speakingId = null }
+      speakingId = id
+      await ttsAudio.play()
+    } catch (e: any) {
+      showToast(e?.message ?? tr('cap.tts_fail'), 'error')
+    } finally {
+      ttsLoadingId = null
+    }
+  }
+
+  // 自动朗读只读"挂载之后才生成完"的助手消息：打开历史会话时不该把整段历史重放
+  // 一遍。ttsBaseline 故意是普通变量（非响应式），写它不会把 effect 再叫醒。
+  let ttsBaseline: string | null = null
+  $effect(() => {
+    const last = [...msgs].reverse().find((m) => m.type === 'assistant' && !m.streaming)
+    if (!last) return
+    if (ttsBaseline === null) { ttsBaseline = last.id; return }
+    if (last.id === ttsBaseline) return
+    ttsBaseline = last.id
+    if (ttsReady && ttsAutoRead) void speakText(last.id, last.content)
+  })
+  onDestroy(stopSpeech)
 
   // Session-level plan panel: collapsed by default so it never occludes the
   // message stream; the user can expand it into a floating dropdown.
@@ -3370,6 +3444,23 @@ import QuestionModal from '../components/overlays/QuestionModal.svelte'
                       <button class="action-btn" title={$t('chat.copy')} onclick={() => navigator.clipboard.writeText(msg.content)}>
                         <iconify-icon icon="ant-design:copy-outlined" width="14"></iconify-icon>
                       </button>
+                      <!-- 朗读：只有检测到语音通道时才出现；再点一次停止。 -->
+                      {#if ttsReady}
+                        <button
+                          class="action-btn"
+                          title={$t(speakingId === msg.id ? 'cap.stop' : 'cap.read_aloud')}
+                          onclick={() => speakText(msg.id, msg.content)}
+                        >
+                          {#if ttsLoadingId === msg.id}
+                            <iconify-icon icon="ant-design:loading-outlined" width="14" style="animation:octo-spin 0.8s linear infinite"></iconify-icon>
+                          {:else}
+                            <iconify-icon
+                              icon={speakingId === msg.id ? 'ant-design:pause-circle-outlined' : 'ant-design:sound-outlined'}
+                              width="14"
+                            ></iconify-icon>
+                          {/if}
+                        </button>
+                      {/if}
                     </div>
                   {/if}
                 </div>

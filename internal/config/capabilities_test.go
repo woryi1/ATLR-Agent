@@ -1,6 +1,63 @@
 package config
 
-import "testing"
+import (
+	"os"
+	"path/filepath"
+	"testing"
+)
+
+// TestCapabilitiesYAMLRoundTrip pins that the per-model tri-state survives a
+// save/load cycle. The settings panel writes it through the REST API, so a
+// field that marshals but does not decode would look saved and silently reset
+// to "inherit" on the next turn — the worst kind of capability bug.
+func TestCapabilitiesYAMLRoundTrip(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	t.Setenv("USERPROFILE", home)
+	t.Setenv("OCTO_PORTABLE_ROOT", home)
+
+	off, on := false, true
+	cfg := Config{
+		Endpoints: []Endpoint{{
+			ID:       "local",
+			Provider: "custom",
+			BaseURL:  "http://127.0.0.1:11434",
+			Models: []EndpointModel{{
+				Model:        "llava",
+				Capabilities: CapabilitySettings{OCR: &off, TTS: &on},
+			}},
+		}},
+		Default:      "local::llava",
+		Capabilities: CapabilitySettings{Search: &off},
+	}
+	if err := cfg.Save(); err != nil {
+		t.Fatal(err)
+	}
+	path, err := Path()
+	if err != nil {
+		t.Fatal(err)
+	}
+	raw, err := os.ReadFile(filepath.Clean(path))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Logf("config.yml:\n%s", raw)
+
+	loaded, err := Load()
+	if err != nil {
+		t.Fatal(err)
+	}
+	caps := loaded.Endpoints[0].Models[0].Capabilities
+	if caps.OCR == nil || *caps.OCR {
+		t.Fatalf("model ocr = %+v, want false", caps.OCR)
+	}
+	if caps.TTS == nil || !*caps.TTS {
+		t.Fatalf("model tts = %+v, want true", caps.TTS)
+	}
+	if loaded.Capabilities.Search == nil || *loaded.Capabilities.Search {
+		t.Fatalf("global search = %+v, want false", loaded.Capabilities.Search)
+	}
+}
 
 // TestCapabilityForPrecedence pins the three-level resolution: model override
 // beats global, global beats the built-in default (on). This is what lets a
