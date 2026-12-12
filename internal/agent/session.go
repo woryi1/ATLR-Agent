@@ -425,6 +425,20 @@ func (s *Session) appendLeaseRecordLocked(entry string, expires time.Time) error
 	return nil
 }
 
+// placeholderTitle is the default title a freshly created session carries
+// until a real title is generated. Sessions written by builds that still used
+// the upstream product name stored legacyPlaceholderTitle; both must keep
+// counting as "untitled", or those rows resurface as ghost entries in every
+// list long after the rename.
+const (
+	placeholderTitle       = "*ATLR Agent"
+	legacyPlaceholderTitle = "*Octo Agent"
+)
+
+func isPlaceholderTitle(t string) bool {
+	return t == "" || t == placeholderTitle || t == legacyPlaceholderTitle
+}
+
 // NewSession creates a Session with an ID derived from the current time plus
 // a random suffix: YYYYMMDD-HHMMSS-xxxxxxxx. The timestamp keeps IDs roughly
 // sortable and human-readable; the 32-bit suffix removes same-second
@@ -436,7 +450,7 @@ func NewSession(model, system string) *Session {
 		CreatedAt: now,
 		Model:     model,
 		System:    system,
-		Title:     "*Octo Agent",
+		Title:     placeholderTitle,
 	}
 }
 
@@ -547,7 +561,7 @@ func SessionsDir() (string, error) { return sessionsDir() }
 // rather than in the server package because every scan of the sessions
 // directory has to tell the two apart: the sidecar ends in ".jsonl" too, so a
 // bare extension test lists it as a session of its own — one with no meta
-// record, hence no title, which surfaces as a ghost "*Octo Agent" row.
+// record, hence no title, which surfaces as a ghost placeholder row.
 const AgentEventsSuffix = ".agent-events.jsonl"
 
 // IsTranscriptName reports whether a sessions-directory entry is a session
@@ -1208,23 +1222,24 @@ func (s *Session) SetLastContextTokens(n int) error {
 // DisplayTitle returns the label shown for the session in list views: the
 // generated Title when present, otherwise a snippet of the first user message
 // (so pre-title sessions and not-yet-titled ones are still recognisable), and
-// finally "*Octo Agent" when there's nothing to show.
+// finally the placeholder title when there's nothing to show.
 func (s *Session) DisplayTitle() string {
-	if t := strings.TrimSpace(s.Title); t != "" && t != "*Octo Agent" {
+	if t := strings.TrimSpace(s.Title); t != "" && !isPlaceholderTitle(t) {
 		return t
 	}
 	if snippet := FirstUserSnippet(s.Messages); snippet != "" {
 		return snippet
 	}
-	return "*Octo Agent"
+	return placeholderTitle
 }
 
-// FallbackTitleIfPlaceholder replaces the "*Octo Agent" placeholder with the
-// first-message snippet when available. Returns the new title, or "" when
-// the title isn't the placeholder or there's no message content to use.
-// Both the TUI and the web server call this when async title generation fails.
+// FallbackTitleIfPlaceholder replaces the placeholder title (current or the
+// legacy upstream one) with the first-message snippet when available. Returns
+// the new title, or "" when the title isn't a placeholder or there's no
+// message content to use. Both the TUI and the web server call this when async
+// title generation fails.
 func (s *Session) FallbackTitleIfPlaceholder() string {
-	if s.Title != "*Octo Agent" {
+	if s.Title != placeholderTitle && s.Title != legacyPlaceholderTitle {
 		return ""
 	}
 	if snippet := FirstUserSnippet(s.Messages); snippet != "" {
@@ -1264,15 +1279,16 @@ func firstUserText(msgs []Message) string {
 var sessionPlaceholderRe = regexp.MustCompile(`^Session \d+$`)
 
 // IsAutoNamePlaceholder reports whether a session title is absent or still an
-// auto-assigned placeholder — "*Octo Agent" (agent.NewSession's default) or
-// the frontend's "Session N" — both get replaced by a generated title after
-// the first completed turn. A name the user typed themselves is kept. This is
+// auto-assigned placeholder — the default placeholder title (current product
+// name, plus the legacy upstream one still present in old transcripts) or the
+// frontend's "Session N" — both get replaced by a generated title after the
+// first completed turn. A name the user typed themselves is kept. This is
 // THE placeholder predicate: the generation gate, the turn-end adoption, and
 // every list overlay must agree on it or a title is generated but never
 // adopted (or vice versa).
 func IsAutoNamePlaceholder(title string) bool {
 	t := strings.TrimSpace(title)
-	return t == "" || t == "*Octo Agent" || sessionPlaceholderRe.MatchString(t)
+	return isPlaceholderTitle(t) || sessionPlaceholderRe.MatchString(t)
 }
 
 // snippetBudget caps a one-line preview in half-width columns: wide (CJK)

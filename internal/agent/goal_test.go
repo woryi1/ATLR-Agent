@@ -52,7 +52,7 @@ func TestCreateGoal(t *testing.T) {
 
 // TestCreateGoal_SeedsTitleOverEveryPlaceholder: the objective must name a
 // session whatever placeholder it was born with. The web frontend's "Session
-// N" was the gap — the seed check was hand-rolled ("" or "*Octo Agent") and
+// N" was the gap — the seed check was hand-rolled ("" or a placeholder title) and
 // missed it, so a browser session started by "/goal <objective>" stayed
 // unnamed. The ordinary title path can't cover for it: the turn that command
 // kicks off carries only the hidden <goal_context> prompt, which strips to
@@ -60,6 +60,7 @@ func TestCreateGoal(t *testing.T) {
 func TestCreateGoal_SeedsTitleOverEveryPlaceholder(t *testing.T) {
 	for _, tc := range []struct{ title, want string }{
 		{"", "ship the release"},
+		{"*ATLR Agent", "ship the release"},
 		{"*Octo Agent", "ship the release"},
 		{"Session 7", "ship the release"},
 		{"my own name", "my own name"},

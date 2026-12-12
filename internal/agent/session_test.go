@@ -403,7 +403,7 @@ func TestDisplayTitle(t *testing.T) {
 		{
 			name: "untitled when empty",
 			s:    &Session{},
-			want: "*Octo Agent",
+			want: "*ATLR Agent",
 		},
 	}
 	for _, tt := range tests {
@@ -544,7 +544,7 @@ func TestListSessions(t *testing.T) {
 // event trail beside each transcript as <id>.agent-events.jsonl. It shares the
 // extension, so a bare suffix test lists it as a session in its own right —
 // one whose first line is an event rather than a meta record, so it loads with
-// no title and renders as a ghost "*Octo Agent" row next to the real session.
+// no title and renders as a ghost placeholder row next to the real session.
 func TestListSessions_SkipsAgentEventsSidecar(t *testing.T) {
 	setTempHome(t)
 	s := seedSession(t, "20260101-000000-aaaaaaaa")
@@ -1151,7 +1151,9 @@ func TestIsAutoNamePlaceholder(t *testing.T) {
 		{"  ", true},
 		{"Session 1", true},
 		{"Session 42", true},
+		{"*ATLR Agent", true},
 		{"*Octo Agent", true},
+		{"*Octo Agent (legacy)", false},
 		{"Session", false},
 		{"修复登录问题", false},
 		{"My Session 2", false},

@@ -70,6 +70,14 @@ node_modules/
 /cleanup-*.log
 /serve-check.*
 
+# AI working traces — agent rule files, AI-written reports and mistake logs.
+# These belong to the local working copy only and must never reach GitHub/Gitee.
+/CLAUDE.md
+/docs/lessons.md
+/docs/research/
+/.tmp/
+/.screenshots/
+
 # Source clone of the startup-screen project used as reference. The runtime
 # copy the build actually ships is web/public/dsh-startup.
 /dsh-startup-screen/
