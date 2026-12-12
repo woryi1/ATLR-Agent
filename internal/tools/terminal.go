@@ -311,16 +311,27 @@ func (t TerminalTool) ExecuteStream(
 	var progressCh chan string
 	if progress != nil {
 		progressCh = make(chan string, 128)
+		// The consumer stops via a signal channel, never by closing progressCh:
+		// a sync command that outlives this Execute call keeps producing through
+		// onLine (the reader goroutine owns the process), and a send on a closed
+		// channel panics instead of taking the select's default. That was the
+		// "background process reader: send on closed channel" crash in serve.log.
+		stop := make(chan struct{})
 		go func() {
 			// A panicking progress handler costs this command its live output —
 			// senders drop lines once nobody is receiving (the select below
 			// falls through to default) — but it must not cost the process.
 			defer func() { _ = panics.Error(recover(), "terminal progress handler") }()
-			for line := range progressCh {
-				progress(line)
+			for {
+				select {
+				case line := <-progressCh:
+					progress(line)
+				case <-stop:
+					return
+				}
 			}
 		}()
-		defer close(progressCh)
+		defer close(stop)
 	}
 	onLine := func(line string) {
 		outMu.Lock()

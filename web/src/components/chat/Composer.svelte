@@ -124,7 +124,10 @@
         if (voiceOn && !st.recording) {
           voiceOn = false
           voiceInterim = ''
-          if (st.error) showToast($t('composer.voice_failed'), 'error')
+          // Surface the server's own message: "waveInOpen failed (mmsys error
+          // 32) — check microphone access" tells a whiteboard user what a
+          // generic "recognition failed" never will.
+          if (st.error) showToast(`${$t('composer.voice_failed')}: ${st.error}`, 'error')
         }
       } catch { /* transient: keep polling */ }
     }
@@ -149,10 +152,15 @@
         voiceInterim = ''
         if (recognised) insertAtCaret(recognised)
       }
-    } catch {
+    } catch (err) {
       voiceOn = false
       voiceInterim = ''
-      showToast($t('composer.voice_failed'), 'error')
+      // The API layer puts the server's error text in Error.message; showing it
+      // is what turns "voice failed" into an actionable device/network report.
+      const detail = err instanceof Error ? err.message.trim() : ''
+      showToast(detail
+        ? `${$t('composer.voice_failed')}: ${detail}`
+        : $t('composer.voice_failed'), 'error')
     } finally {
       voiceBusy = false
     }
