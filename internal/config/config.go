@@ -86,6 +86,9 @@ type ModelEntry struct {
 	// EndpointModel.ReasoningEfforts. Empty means "not declared" — callers that
 	// render a picker fall back to the vendor ladder, then to the full one.
 	ReasoningEfforts []string `yaml:"reasoning_efforts,omitempty"`
+	// Capabilities is this model's capability override, projected from
+	// EndpointModel.Capabilities. Nil fields inherit the global settings.
+	Capabilities CapabilitySettings `yaml:"capabilities,omitempty"`
 }
 
 // UnmarshalYAML backfills Vision for legacy config files written before the
@@ -205,6 +208,103 @@ type EndpointModel struct {
 	// means "not declared" — the API falls back to the vendor/dialect ladder
 	// (see app.ReasoningEffortsFor) and finally to the full ladder.
 	ReasoningEfforts []string `yaml:"reasoning_efforts,omitempty"`
+	// Capabilities overrides the global capability switches for THIS model.
+	// A nil field inherits Config.Capabilities; a set field wins. Presented in
+	// the UI as 继承 / 开 / 关 per capability, so a local model that cannot host
+	// images can keep OCR off while the cloud model beside it keeps it on.
+	Capabilities CapabilitySettings `yaml:"capabilities,omitempty"`
+}
+
+// Capability names the model-facing cloud capabilities a session may advertise
+// to the agent. They are strings (not an enum) so they round-trip through
+// config.yaml and the REST API without a translation table.
+const (
+	CapSearch = "search"
+	CapFetch  = "fetch"
+	CapParse  = "parse"
+	CapOCR    = "ocr"
+	CapTTS    = "tts"
+)
+
+// CapabilitySettings is a tri-state set: nil means "inherit the next level up"
+// (a model inherits the global block, the global block inherits the built-in
+// default), so an untouched config never pins a capability off by accident.
+type CapabilitySettings struct {
+	Search *bool `yaml:"search,omitempty" json:"search,omitempty"`
+	Fetch  *bool `yaml:"fetch,omitempty" json:"fetch,omitempty"`
+	Parse  *bool `yaml:"parse,omitempty" json:"parse,omitempty"`
+	OCR    *bool `yaml:"ocr,omitempty" json:"ocr,omitempty"`
+	TTS    *bool `yaml:"tts,omitempty" json:"tts,omitempty"`
+}
+
+// Get returns the tri-state value for one capability name (nil when unset).
+func (s CapabilitySettings) Get(name string) *bool {
+	switch name {
+	case CapSearch:
+		return s.Search
+	case CapFetch:
+		return s.Fetch
+	case CapParse:
+		return s.Parse
+	case CapOCR:
+		return s.OCR
+	case CapTTS:
+		return s.TTS
+	}
+	return nil
+}
+
+// CapabilityNames lists every capability in display order.
+func CapabilityNames() []string {
+	return []string{CapSearch, CapFetch, CapParse, CapOCR, CapTTS}
+}
+
+// TTSSettings configures cloud speech synthesis. Channels are discovered from
+// the configured endpoints (DeepSeek, MiniMax, and OpenAI-compatible speech),
+// so the user is not asked to tick each vendor: Provider/EndpointID only pin an
+// override, and the rest are preferences applied to whichever channel answers.
+type TTSSettings struct {
+	// Enabled is the global master switch. nil means enabled (the historical
+	// default for a newly discovered channel); an explicit false mutes TTS
+	// everywhere.
+	Enabled *bool `yaml:"enabled,omitempty" json:"enabled,omitempty"`
+	// Provider pins a channel family ("deepseek" | "openai" | "minimax");
+	// empty means auto — the detector's order decides.
+	Provider string `yaml:"provider,omitempty" json:"provider,omitempty"`
+	// EndpointID pins one configured endpoint as the speech channel. Empty lets
+	// the detector pick the best endpoint of the chosen family.
+	EndpointID string `yaml:"endpoint_id,omitempty" json:"endpoint_id,omitempty"`
+	// Voice is a channel-specific voice id (DeepSeek: stella/tide; OpenAI:
+	// alloy/…; MiniMax: a voice_id). Empty uses the channel's default.
+	Voice string `yaml:"voice,omitempty" json:"voice,omitempty"`
+	// Model overrides the channel's speech model (OpenAI: gpt-4o-mini-tts;
+	// MiniMax: speech-2.8-hd). Empty uses the channel's own default, which is
+	// what most users want — a hand-typed model is how a private relay is
+	// reached, not a required setting.
+	Model string `yaml:"tts_model,omitempty" json:"model,omitempty"`
+	// Format is the preferred audio container ("wav" | "mp3"). Empty means the
+	// channel's default.
+	Format string `yaml:"format,omitempty" json:"format,omitempty"`
+	// Stream requests progressive synthesis (the audio is written as it
+	// arrives) instead of buffering the whole clip first. Default true.
+	Stream *bool `yaml:"stream,omitempty" json:"stream,omitempty"`
+	// Speed is a playback-rate multiplier where the channel supports one
+	// (1 = normal, 0 means "channel default").
+	Speed float64 `yaml:"speed,omitempty" json:"speed,omitempty"`
+	// AutoRead, when true, lets the desktop/web UI read assistant replies aloud
+	// automatically. Default false — speech is opt-in per message.
+	AutoRead *bool `yaml:"auto_read,omitempty" json:"auto_read,omitempty"`
+}
+
+// TTSEnabled reports the master switch (default on).
+func (t TTSSettings) TTSEnabled() bool { return t.Enabled == nil || *t.Enabled }
+
+// TTSStreaming reports whether synthesis should stream (default on).
+func (t TTSSettings) TTSStreaming() bool { return t.Stream == nil || *t.Stream }
+
+// TTSPreferredFormat returns the configured container or "" for channel default.
+func (t TTSSettings) TTSPreferredFormat() string {
+	return strings.ToLower(strings.TrimSpace(t.Format))
 }
 
 // ReasoningLadder is every reasoning level octo can send, ascending. A model's
@@ -281,6 +381,14 @@ type Config struct {
 	// Vision: true — see ResolveVisionHelper, which is the only sanctioned way
 	// to read this field.
 	VisionHelper string `yaml:"vision_helper,omitempty"`
+	// Capabilities controls which model-facing cloud capabilities (search,
+	// fetch, document parsing, OCR, TTS) a session may advertise. Nil fields
+	// mean "built-in default" (enabled when a channel is available); each model
+	// entry may override any of them — see CapabilityFor.
+	Capabilities CapabilitySettings `yaml:"capabilities,omitempty"`
+	// TTS configures cloud speech synthesis (channel preference, voice, format,
+	// streaming). Channels themselves are auto-detected from Endpoints.
+	TTS TTSSettings `yaml:"tts,omitempty"`
 
 	PermissionMode string `yaml:"permission_mode,omitempty"`
 	// Coauthor, when true, instructs the agent to append a Co-authored-by line
@@ -765,6 +873,7 @@ func projectToModelEntry(ep Endpoint, m EndpointModel) ModelEntry {
 		// Projected verbatim: the ladder is the model's declaration, ordering
 		// is the reader's job (config.OrderReasoningEfforts).
 		ReasoningEfforts: m.ReasoningEfforts,
+		Capabilities:     m.Capabilities,
 
 		RPM:              rpm,
 		RPMScopedByModel: scoped,
@@ -796,6 +905,75 @@ const MaxRateLimitValue = 100000
 // /model path until the rate-limit fields were added beside it.
 func EntryFor(ep Endpoint, m EndpointModel) ModelEntry {
 	return projectToModelEntry(ep, m)
+}
+
+// CapabilityFor resolves one capability for a model, in precedence order:
+// the model entry's override, then the global block, then the built-in default
+// (enabled). Unknown model references simply skip the model level, so a caller
+// holding only a model id still sees the global switches.
+func (c Config) CapabilityFor(model, name string) bool {
+	if e, ok := c.EntryByModel(model); ok {
+		if v := e.Capabilities.Get(name); v != nil {
+			return *v
+		}
+	}
+	if v := c.Capabilities.Get(name); v != nil {
+		return *v
+	}
+	return true
+}
+
+// ModelCapabilities resolves every capability for one model.
+func (c Config) ModelCapabilities(model string) map[string]bool {
+	out := make(map[string]bool, len(CapabilityNames()))
+	for _, name := range CapabilityNames() {
+		out[name] = c.CapabilityFor(model, name) && c.capabilityAvailable(name)
+	}
+	return out
+}
+
+// capabilityAvailable reports whether a capability has anything to run on. TTS
+// needs at least one usable speech channel; the tool APIs need a DeepSeek
+// endpoint (or, for OCR, a vision helper). Parsing rides on OCR.
+func (c Config) capabilityAvailable(name string) bool {
+	switch name {
+	case CapSearch, CapFetch, CapParse, CapOCR:
+		return c.HasDeepSeekEndpoint() || (name == CapOCR && c.VisionHelper != "")
+	case CapTTS:
+		return c.HasTTSChannel()
+	}
+	return true
+}
+
+// HasTTSChannel reports whether any configured endpoint can speak one of the
+// auto-detected speech protocols. A Custom endpoint counts only when the user
+// pinned it explicitly (TTS.EndpointID), because a local chat gateway is not
+// necessarily an OpenAI-compatible speech server.
+func (c Config) HasTTSChannel() bool {
+	if !c.TTS.TTSEnabled() {
+		return false
+	}
+	for _, ep := range c.Endpoints {
+		switch ep.Provider {
+		case "deepseek", "minimax", "openai", "glm":
+			return true
+		}
+		if c.TTS.EndpointID != "" && ep.ID == c.TTS.EndpointID {
+			return true
+		}
+	}
+	return false
+}
+
+// HasDeepSeekEndpoint reports whether any endpoint points at DeepSeek (the
+// provider id, or a base URL on api.deepseek.com for a Custom entry).
+func (c Config) HasDeepSeekEndpoint() bool {
+	for _, ep := range c.Endpoints {
+		if ep.Provider == "deepseek" || strings.Contains(strings.ToLower(ep.BaseURL), "api.deepseek.com") {
+			return true
+		}
+	}
+	return false
 }
 
 // Validate reports semantic problems in a config that already parsed cleanly —

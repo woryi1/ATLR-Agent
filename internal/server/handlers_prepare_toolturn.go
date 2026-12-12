@@ -78,6 +78,11 @@ func (s *Server) prepareToolTurn(ctx context.Context, a *agent.Agent, sess *agen
 		// turns them into text before the request goes out.
 		_, helperOK := cfg.ResolveVisionHelper()
 		ctx = tools.WithImageDescriberActive(ctx, helperOK)
+		// Refresh the cloud tool runtime (search/fetch/OCR/TTS) from this
+		// config: endpoint edits and capability toggles land on the next turn
+		// without a restart, and the per-model resolver keeps a local model's
+		// switches independent of the cloud model beside it.
+		installCloudRuntime(cfg)
 	}
 
 	// Same omission for the LLM-backed browser helpers: record_stop's

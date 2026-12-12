@@ -642,7 +642,7 @@ func (s *Server) enableSubAgentTools() {
 	if entry.Model == model {
 		template.SetModelDeployment(model, entry.EffectiveContextWindow(), entry.EndpointID)
 	}
-	template.System, template.LeanSystem = prompt.ComposePair(s.system, cwd, envCtx, s.curSkillsManifest(), tools.MCPManifestFor(model, nil, template.ContextWindow()), memInjection, s.effectiveCoauthor(cfg), false)
+	template.System, template.LeanSystem = prompt.ComposePair(s.system, cwd, envCtx, s.curSkillsManifest(), turnManifest(tools.MCPManifestFor(model, nil, template.ContextWindow()), model), memInjection, s.effectiveCoauthor(cfg), false)
 	executor := tools.NewDefaultRegistry()
 	spawner := app.NewSpawner(template, executor, func(ctx context.Context) []agent.ToolDefinition {
 		return tools.DefaultToolsForCtx(ctx, template.Model, template.ContextWindow())
@@ -1046,6 +1046,11 @@ func (s *Server) registerRoutes() {
 	s.api("DELETE /api/config/endpoints/{id}/lite", s.handleUnsetEndpointLite)
 	s.api("POST /api/config/endpoints/{id}/vision_helper", s.handleSetEndpointVisionHelper)
 	s.api("DELETE /api/config/endpoints/{id}/vision_helper", s.handleUnsetEndpointVisionHelper)
+	// Cloud capabilities: global switches + auto-detected speech channels. The
+	// per-model overrides ride on the endpoint/model PATCH routes above.
+	s.api("GET /api/capabilities", s.handleGetCapabilities)
+	s.api("PUT /api/capabilities", s.handlePutCapabilities)
+	s.api("POST /api/tts/speak", s.handleTTSSpeak)
 
 	// Browser automation setup
 	s.api("GET /api/browser/status", s.handleBrowserStatus)
@@ -1530,7 +1535,7 @@ func (s *Server) buildAgent(sess *agent.Session) *agent.Agent {
 			base = profile.SystemPrompt
 			expertMode = true
 		}
-		a.System, a.LeanSystem = prompt.ComposePairWithSuperMode(superOn, base, cwd, appendProjectEnvContext(envCtx, proj), s.curSkillsManifestForProfile(profile), tools.MCPManifestFor(model, profile, a.ContextWindow()), memInjection, s.effectiveCoauthor(cfg), expertMode, sourceRuleDirs(cwd, proj)...)
+		a.System, a.LeanSystem = prompt.ComposePairWithSuperMode(superOn, base, cwd, appendProjectEnvContext(envCtx, proj), s.curSkillsManifestForProfile(profile), turnManifest(tools.MCPManifestFor(model, profile, a.ContextWindow()), model), memInjection, s.effectiveCoauthor(cfg), expertMode, sourceRuleDirs(cwd, proj)...)
 		if err := sess.SetComposedSystem(a.System, a.LeanSystem, model, cwd, srcHash); err != nil {
 			slog.Warn("freeze composed system prompt", "session", sess.ID, "err", err)
 		}
@@ -3874,7 +3879,7 @@ func (s *Server) runChannelTurns(ctx context.Context, sess *channel.Session, ad 
 			base = profile.SystemPrompt
 			expertMode = true
 		}
-		sess.Agent.System, sess.Agent.LeanSystem = prompt.ComposePairWithSuperMode(superOn, base, cwd, appendProjectEnvContext(envCtx, proj), s.curSkillsManifestForProfile(profile), tools.MCPManifestFor(sess.Agent.Model, profile, sess.Agent.ContextWindow()), memInjection, s.effectiveCoauthor(cfg), expertMode, sourceRuleDirs(cwd, proj)...)
+		sess.Agent.System, sess.Agent.LeanSystem = prompt.ComposePairWithSuperMode(superOn, base, cwd, appendProjectEnvContext(envCtx, proj), s.curSkillsManifestForProfile(profile), turnManifest(tools.MCPManifestFor(sess.Agent.Model, profile, sess.Agent.ContextWindow()), sess.Agent.Model), memInjection, s.effectiveCoauthor(cfg), expertMode, sourceRuleDirs(cwd, proj)...)
 		if err := sess.Store.SetComposedSystem(sess.Agent.System, sess.Agent.LeanSystem, sess.Agent.Model, cwd, srcHash); err != nil {
 			slog.Warn("freeze composed system prompt", "session", string(sess.Key), "err", err)
 		}

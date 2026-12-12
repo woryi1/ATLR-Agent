@@ -40,6 +40,10 @@ var allTools = []tool{
 	SQLiteTool{},
 	WebFetchTool{},
 	WebSearchTool{},
+	CloudSearchTool{},
+	CloudFetchTool{},
+	FileOCRTTool{},
+	TTSSpeakTool{},
 	SkillTool{},
 	AgentTool{},
 	AgentSendTool{},
@@ -891,6 +895,18 @@ func defaultToolsFor(ctx context.Context, model string, contextWindow int) []age
 	}
 	defs := make([]agent.ToolDefinition, 0, len(allTools))
 	for _, t := range allTools {
+		if _, isCloudSearch := t.(CloudSearchTool); isCloudSearch && !cloudCapability(model, capSearch) {
+			continue
+		}
+		if _, isCloudFetch := t.(CloudFetchTool); isCloudFetch && !cloudCapability(model, capFetch) {
+			continue
+		}
+		if _, isOCR := t.(FileOCRTTool); isOCR && !cloudCapability(model, capOCR) {
+			continue
+		}
+		if _, isTTS := t.(TTSSpeakTool); isTTS && !cloudCapability(model, capTTS) {
+			continue
+		}
 		if _, isSendFile := t.(SendFileTool); isSendFile && !messengerOn {
 			// Needs a chat to push to, which only the server has (live adapters).
 			// Advertised alongside send_message when a messenger is registered

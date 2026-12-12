@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/open-octo/octo-agent/internal/agent"
+	"github.com/open-octo/octo-agent/internal/cloudtools"
 	"github.com/open-octo/octo-agent/internal/config"
 )
 
@@ -87,6 +88,59 @@ func NewVisionDescriber(a *agent.Agent, cfg config.Config) agent.ImageDescriber 
 	}
 	d.sender = sender
 	return d
+}
+
+// NewVisionOCR builds a standalone image→text function for callers outside a
+// session (the file_ocr tool's fallback when no cloud OCR is configured). It
+// returns nil when no vision helper resolves, and a function that errors with
+// the reason when the helper resolves but its sender can't be built — the same
+// contract as NewVisionDescriber.
+func NewVisionOCR(cfg config.Config) cloudtools.VisionOCR {
+	entry, ok := cfg.ResolveVisionHelper()
+	if !ok {
+		return nil
+	}
+	apiKey := os.Getenv(VendorAPIKeyEnvVar(entry.Provider))
+	if apiKey == "" {
+		apiKey = entry.APIKey
+	}
+	if apiKey == "" && !VendorKeyOptional(entry.Provider) {
+		return nil
+	}
+	sender, err := NewSender(SenderOptions{
+		Provider:       entry.Provider,
+		APIKey:         apiKey,
+		BaseURL:        entry.BaseURL,
+		Protocol:       entry.Protocol,
+		Headers:        entry.Headers,
+		CacheKey:       "vision-ocr:" + entry.Model,
+		RPM:            entry.RPM,
+		MaxConcurrency: entry.MaxConcurrency,
+	})
+	if err != nil {
+		return nil
+	}
+	return func(ctx context.Context, mime string, data []byte) (string, error) {
+		ctx, cancel := context.WithTimeout(ctx, visionDescribeTimeout)
+		defer cancel()
+		block, ok := agent.NewImageBlock(mime, data)
+		if !ok {
+			return "", fmt.Errorf("unsupported image format %q", mime)
+		}
+		msgs := []agent.Message{{Role: agent.RoleUser, Blocks: []agent.ContentBlock{
+			agent.NewTextBlock("Describe this image."),
+			block,
+		}}}
+		reply, err := sender.SendMessages(ctx, entry.Model, visionDescribePrompt(cfg.Language), msgs, visionDescribeMaxTokens)
+		if err != nil {
+			return "", err
+		}
+		desc := renderVisionDescription(reply.Content)
+		if desc == "" {
+			return "", fmt.Errorf("vision helper %q returned an empty description", entry.Model)
+		}
+		return desc, nil
+	}
 }
 
 // Active reports whether the primary model needs images translated. Re-read

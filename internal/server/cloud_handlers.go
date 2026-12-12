@@ -1,0 +1,199 @@
+package server
+
+import (
+	"net/http"
+	"os"
+	"strconv"
+	"strings"
+
+	"github.com/open-octo/octo-agent/internal/app"
+	"github.com/open-octo/octo-agent/internal/cloudtools"
+	"github.com/open-octo/octo-agent/internal/config"
+	"github.com/open-octo/octo-agent/internal/tools"
+)
+
+// Cloud capabilities (search/fetch/OCR/TTS) are auto-detected from the model
+// endpoints the user already configured: there is no per-vendor checklist to
+// fill in. installCloudRuntime refreshes the process-wide tool runtime from the
+// current config; every tool turn calls it so an endpoint added a second ago is
+// usable on the next message.
+
+// installCloudRuntime rebuilds the tool-side cloud client + capability resolver
+// for cfg.
+func installCloudRuntime(cfg config.Config) *cloudtools.Client {
+	client := cloudtools.New(cloudEndpoints(cfg), cloudToolsSettings(cfg.TTS), app.NewVisionOCR(cfg))
+	tools.SetCloudRuntime(client, cfg.ModelCapabilities)
+	return client
+}
+
+// cloudToolsSettings maps the persisted speech preferences onto the client's
+// per-call settings.
+func cloudToolsSettings(t config.TTSSettings) cloudtools.Settings {
+	return cloudtools.Settings{
+		Provider:   strings.ToLower(strings.TrimSpace(t.Provider)),
+		EndpointID: strings.TrimSpace(t.EndpointID),
+		Model:      strings.TrimSpace(t.Model),
+		Voice:      strings.TrimSpace(t.Voice),
+		Format:     t.TTSPreferredFormat(),
+		Speed:      t.Speed,
+		Stream:     t.TTSStreaming(),
+	}
+}
+
+// turnManifest merges the MCP manifest with the cloud-capability block so both
+// reach the system prompt through the existing mcpTools layer.
+func turnManifest(mcp, model string) string {
+	caps := tools.CapabilityManifestFor(model)
+	switch {
+	case caps == "":
+		return mcp
+	case mcp == "":
+		return caps
+	default:
+		return mcp + "\n\n" + caps
+	}
+}
+
+type capabilitiesResponse struct {
+	Capabilities config.CapabilitySettings `json:"capabilities"`
+	TTS          config.TTSSettings        `json:"tts"`
+	Channels     []cloudtools.Channel      `json:"channels"`
+	Models       []string                  `json:"models"`
+	DeepSeek     bool                      `json:"deepseek"`
+	VisionOCR    bool                      `json:"vision_ocr"`
+}
+
+// GET /api/capabilities — the settings panel reads this to render the global
+// switches, the auto-detected speech channels, and whether OCR has a fallback.
+func (s *Server) handleGetCapabilities(w http.ResponseWriter, r *http.Request) {
+	cfg, err := config.LoadCached()
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, err.Error())
+		return
+	}
+	client := installCloudRuntime(cfg)
+	models := make([]string, 0, len(cfg.Endpoints))
+	for _, ep := range cfg.Endpoints {
+		for _, m := range ep.Models {
+			models = append(models, m.Model)
+		}
+	}
+	_, visionOCR := cfg.ResolveVisionHelper()
+	writeJSON(w, http.StatusOK, capabilitiesResponse{
+		Capabilities: cfg.Capabilities,
+		TTS:          cfg.TTS,
+		Channels:     client.Channels(),
+		Models:       models,
+		DeepSeek:     cfg.HasDeepSeekEndpoint(),
+		VisionOCR:    visionOCR,
+	})
+}
+
+type capabilitiesUpdate struct {
+	Capabilities *config.CapabilitySettings `json:"capabilities"`
+	TTS          *config.TTSSettings        `json:"tts"`
+}
+
+// PUT /api/capabilities — saves the global capability switches and TTS
+// preferences. Per-model overrides ride on the existing endpoint/model PATCH
+// route (models[].capabilities), so this handler only owns the global block.
+func (s *Server) handlePutCapabilities(w http.ResponseWriter, r *http.Request) {
+	cfg, err := config.Load()
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, err.Error())
+		return
+	}
+	var req capabilitiesUpdate
+	if err := readBodyJSON(r, &req); err != nil {
+		writeError(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	if req.Capabilities != nil {
+		cfg.Capabilities = *req.Capabilities
+	}
+	if req.TTS != nil {
+		cfg.TTS = *req.TTS
+	}
+	if err := cfg.Save(); err != nil {
+		writeError(w, http.StatusInternalServerError, err.Error())
+		return
+	}
+	client := installCloudRuntime(cfg)
+	writeJSON(w, http.StatusOK, capabilitiesResponse{
+		Capabilities: cfg.Capabilities,
+		TTS:          cfg.TTS,
+		Channels:     client.Channels(),
+		Models:       nil,
+		DeepSeek:     cfg.HasDeepSeekEndpoint(),
+	})
+}
+
+type ttsSpeakRequest struct {
+	Text   string `json:"text"`
+	Voice  string `json:"voice"`
+	Format string `json:"format"`
+}
+
+// POST /api/tts/speak — synthesises one clip and returns the audio bytes. The
+// web UI plays it directly; the agent's tts_speak tool saves a file instead.
+func (s *Server) handleTTSSpeak(w http.ResponseWriter, r *http.Request) {
+	cfg, err := config.LoadCached()
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, err.Error())
+		return
+	}
+	var req ttsSpeakRequest
+	if err := readBodyJSON(r, &req); err != nil {
+		writeError(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	text := strings.TrimSpace(req.Text)
+	if text == "" {
+		writeError(w, http.StatusBadRequest, "text is required")
+		return
+	}
+	if n := len([]rune(text)); n > 10000 {
+		writeError(w, http.StatusBadRequest, "text is too long (max 10000 characters)")
+		return
+	}
+	settings := cloudToolsSettings(cfg.TTS)
+	if v := strings.TrimSpace(req.Voice); v != "" {
+		settings.Voice = v
+	}
+	if f := strings.TrimSpace(req.Format); f != "" {
+		settings.Format = strings.ToLower(f)
+	}
+	client := cloudtools.New(cloudEndpoints(cfg), settings, nil)
+	speech, err := client.Speak(r.Context(), text)
+	if err != nil {
+		writeError(w, http.StatusBadGateway, err.Error())
+		return
+	}
+	w.Header().Set("Content-Type", speech.MIME)
+	w.Header().Set("Content-Length", strconv.Itoa(len(speech.Audio)))
+	w.Header().Set("X-TTS-Provider", speech.Provider)
+	w.Header().Set("X-TTS-Voice", speech.Voice)
+	w.WriteHeader(http.StatusOK)
+	_, _ = w.Write(speech.Audio)
+}
+
+// cloudEndpoints projects config endpoints with resolved API keys (shared with
+// installCloudRuntime; split out so the TTS handler can build a throwaway client
+// with request-scoped overrides).
+func cloudEndpoints(cfg config.Config) []cloudtools.Endpoint {
+	endpoints := make([]cloudtools.Endpoint, 0, len(cfg.Endpoints))
+	for _, ep := range cfg.Endpoints {
+		key := os.Getenv(app.VendorAPIKeyEnvVar(ep.Provider))
+		if key == "" {
+			key = ep.APIKey
+		}
+		endpoints = append(endpoints, cloudtools.Endpoint{
+			ID:       ep.ID,
+			Provider: ep.Provider,
+			BaseURL:  ep.BaseURL,
+			APIKey:   key,
+			Headers:  ep.Headers,
+		})
+	}
+	return endpoints
+}
