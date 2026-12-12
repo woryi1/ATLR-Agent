@@ -62,6 +62,15 @@ type nativeBridge struct {
 	// two generations is how a healthy replacement gets revived. Bumped on every
 	// window creation, never on a show of the same window.
 	windowGen atomic.Uint64
+	// showEpoch identifies one SHOW of one window. Evidence only vouches for the
+	// show that produced it: without an epoch, a quick hide/show could be judged
+	// healthy by frames that landed before the second show.
+	showEpoch atomic.Uint64
+	// windowRecovering marks the current window as a repair replacement (its URL
+	// carries nosplash=1). It follows the WINDOW, not the show, so a later route
+	// navigation keeps the same query string — a changed query would turn a pure
+	// hashchange into a full page load that replays the startup flow.
+	windowRecovering atomic.Bool
 
 	// Webview liveness, fed by POST /api/native/heartbeat from the page in
 	// nativeShell mode (see startNativeHeartbeat in the frontend). Every sample
@@ -72,19 +81,33 @@ type nativeBridge struct {
 	// (the render pipeline provably alive then). lastHiddenBeat is when the
 	// page last reported itself hidden — it owes no frames then, so a missing
 	// frame must not read as a black window. lastFocusBeat is when the page
-	// last beat while visible AND holding the foreground slot. Together they
-	// separate the states judgePage distinguishes: healthy, black, hidden
-	// mismatch, and silent.
-	// probeInFlight collapses concurrent probes; lastRevive rate-limits
-	// re-creation. lastShownAt is when the current window was last shown, so a
-	// watchdog never mistakes a still-loading window for a stalled one.
-	lastBeat       atomic.Pointer[beatEvidence]
-	lastFrame      atomic.Pointer[beatEvidence]
-	lastHiddenBeat atomic.Pointer[beatEvidence]
-	lastFocusBeat  atomic.Pointer[beatEvidence]
-	lastShownAt    atomic.Int64
-	probeInFlight  atomic.Bool
+	// last beat while visible AND holding the foreground slot.
+	// lastState is the newest heartbeat as a whole (hidden/focused/frame age), so
+	// CURRENT visibility is decided from the latest report instead of a
+	// historical maximum of hidden timestamps.
+	// lastUnknownBeat records a heartbeat whose page did not send its generation:
+	// diagnostics only, never evidence for a window under acceptance.
+	lastBeat        atomic.Pointer[beatEvidence]
+	lastFrame       atomic.Pointer[beatEvidence]
+	lastHiddenBeat  atomic.Pointer[beatEvidence]
+	lastFocusBeat   atomic.Pointer[beatEvidence]
+	lastState       atomic.Pointer[beatState]
+	lastUnknownBeat atomic.Pointer[beatEvidence]
+	// lastShownAt is when the current window was last shown, so a watchdog never
+	// mistakes a still-loading window for a stalled one.
+	lastShownAt atomic.Int64
+	// lastRevive rate-limits re-creation; reviveAttempts caps how many
+	// consecutive replacements may fail before the shell stops trying and says so.
 	lastRevive     atomic.Int64
+	reviveAttempts atomic.Int32
+
+	// probeMu guards probeOwner: the single acceptance task currently judging a
+	// window show. Ownership is keyed by (window, generation, show epoch) so a
+	// replacement always gets its own task — a global in-flight boolean used to
+	// swallow exactly that task, because the probe that asked for the revive was
+	// still holding it when the replacement was created.
+	probeMu    sync.Mutex
+	probeOwner *probeClaim
 
 	// nudges tracks the repaint nudge in flight for each window. The shell's
 	// post-show nudge and the page's visibilitychange nudge would otherwise run
@@ -105,15 +128,18 @@ type nativeBridge struct {
 	// window creation would deadlock against it.
 	creating atomic.Bool
 
-	// Test seams: testProbeDelay shortens probeAfterShow's sleep, reviveFn
-	// substitutes the window swap, and testNativeState states the native window
-	// facts (visible/minimised/focused) a bare &application.WebviewWindow{}
-	// cannot report. All zero/nil in production.
+	// Test seams: testProbeDelay shortens probeAfterShow's sleep, testFirstFrame
+	// shortens the replacement acceptance budget, testMismatchWait shortens the
+	// hidden-mismatch grace, reviveFn substitutes the whole revive chain,
+	// testNativeState states the native window facts a bare
+	// &application.WebviewWindow{} cannot report, and testRetire observes window
+	// retirement. All zero/nil in production.
 	testProbeDelay   time.Duration
 	testFirstFrame   time.Duration
 	testMismatchWait time.Duration
 	reviveFn         func(old *application.WebviewWindow)
 	testNativeState  func(w *application.WebviewWindow) nativeWindowState
+	testRetire       func(w *application.WebviewWindow)
 
 	// windowMu guards every read and write of b.window that could race the
 	// pointer being REPLACED: showWindowAt's snapshot, the liveness probe's
@@ -624,17 +650,19 @@ func (b *nativeBridge) showWindowAt(hash string) { b.showWindowAtRecovering(hash
 // window as a replacement created to fix a dead surface, which skips the
 // startup animation: a fresh webview has an empty sessionStorage, so the splash
 // would replay and wait for the user's clicks on what is supposed to be an
-// invisible repair.
-func (b *nativeBridge) showWindowAtRecovering(hash string, recovering bool) (win *application.WebviewWindow, gen uint64) {
+// invisible repair. It returns the show it performed (window, generation, show
+// epoch, moment) so the caller can judge exactly this show, plus whether the
+// window was created here.
+func (b *nativeBridge) showWindowAtRecovering(hash string, recovering bool) (show windowShow, created bool) {
 	// Snapshot the pointer once: the frame probe's goroutine can clear it
 	// concurrently, and a lock-free re-read mid-function could see that nil and
 	// panic. Everything below works off win, then publishes it back.
-	win = b.currentWindow()
-	created := false
-	gen = b.windowGen.Load()
+	win := b.currentWindow()
+	created = false
+	gen := b.windowGen.Load()
 	if win == nil {
 		if b.app == nil || b.baseURL() == "" {
-			return nil, 0 // not bound yet
+			return windowShow{}, false // not bound yet
 		}
 		// Only one goroutine builds the window. A loser re-reads the pointer:
 		// if the winner has already published one it just shows that, otherwise
@@ -642,7 +670,7 @@ func (b *nativeBridge) showWindowAtRecovering(hash string, recovering bool) (win
 		if !b.creating.CompareAndSwap(false, true) {
 			win = b.currentWindow()
 			if win == nil {
-				return nil, 0
+				return windowShow{}, false
 			}
 			gen = b.windowGen.Load()
 		} else {
@@ -655,7 +683,15 @@ func (b *nativeBridge) showWindowAtRecovering(hash string, recovering bool) (win
 	}
 	// The marker rides on every navigation the shell performs (fresh window and
 	// SetURL alike) so nativeShell stays true across reloads and route changes.
-	target := shellURL(b.baseURL(), hash, gen, recovering)
+	// A recovery marker belongs to the WINDOW, not to this one call: navigating a
+	// repair window to a route must keep the identical query string, or Chromium
+	// would treat it as a full page load (replaying the startup flow) instead of
+	// a hashchange.
+	rec := recovering
+	if !created {
+		rec = b.windowRecovering.Load()
+	}
+	target := shellURL(b.baseURL(), hash, gen, rec)
 	if created {
 		// Size to the current screen by default. If the user opted into
 		// remembering the window size, restore the last windowed geometry —
@@ -698,7 +734,7 @@ func (b *nativeBridge) showWindowAtRecovering(hash string, recovering bool) (win
 			// The revive path reads a nil return as "the replacement was never
 			// created"; without this guard the show path below would nil-deref.
 			slog.Error("window create: NewWithOptions returned nil")
-			return nil, 0
+			return windowShow{}, false
 		}
 		// Closing while the hub keeps running in the tray hides the window
 		// instead of destroying it, so the next show is instant: destroying
@@ -777,6 +813,9 @@ func (b *nativeBridge) showWindowAtRecovering(hash string, recovering bool) (win
 		b.windowMu.Lock()
 		b.window = w
 		b.windowMu.Unlock()
+		// The recovery marker belongs to this window for its whole life, so a
+		// later route navigation keeps the same query (hashchange, not a reload).
+		b.windowRecovering.Store(recovering)
 		// A window can go black while it is simply sitting there, with no show
 		// to probe after; the watchdog is what repairs that case.
 		b.watchBlackWindow()
@@ -791,7 +830,7 @@ func (b *nativeBridge) showWindowAtRecovering(hash string, recovering bool) (win
 		// on the UI thread — but it shrinks it to the sliver between this
 		// check and the first method call.
 		if b.currentWindow() != win {
-			return nil, gen
+			return windowShow{}, false
 		}
 		if hash != "" {
 			// Already open — navigate to the route. ExecJS can't be used here:
@@ -826,11 +865,14 @@ func (b *nativeBridge) showWindowAtRecovering(hash string, recovering bool) (win
 	}
 	win.Focus()
 	b.lastShownAt.Store(showStart.UnixNano())
+	epoch := b.showEpoch.Add(1)
+	show = windowShow{win: win, gen: gen, epoch: epoch, shownAt: showStart}
 	showCost := time.Since(showStart)
 	slog.Info("window show",
 		"created", created,
-		"recovering", recovering,
+		"recovering", rec,
 		"gen", gen,
+		"epoch", epoch,
 		"was_hidden", wasHidden,
 		"visible_before", visibleBefore,
 		"minimised_before", minimisedBefore,
@@ -849,8 +891,8 @@ func (b *nativeBridge) showWindowAtRecovering(hash string, recovering bool) (win
 	// Judged for a fresh window too: a replacement has to prove it painted (the
 	// old code closed the corpse and called the job done without ever checking),
 	// and a window that never loads must be revived, not left as an empty shell.
-	b.probeAfterShow(win, gen, created)
-	return win, gen
+	b.probeAfterShow(show, created)
+	return show, created
 }
 
 // Repaint nudges every visible window's surface. The frontend calls this over
@@ -918,26 +960,30 @@ func (b *nativeBridge) nudgeRepaint(w *application.WebviewWindow) {
 	// WebView2 surface, so the first read-back can still see the OLD height and
 	// skip the restore. That is exactly how every tray cycle used to leave the
 	// window 1px taller (observed 915→916→917→918 across three cycles).
-	delays := []time.Duration{32 * time.Millisecond, 150 * time.Millisecond, 500 * time.Millisecond}
-	for i, delay := range delays {
-		last := i == len(delays)-1
-		time.AfterFunc(delay, func() {
-			if last {
-				defer b.endNudge(w)
+	//
+	// The tries run in ONE goroutine, in order, and the slot is released only
+	// when it exits: independent timers could overlap, and "the 500ms one is last"
+	// is an assumption about scheduler timing, not a guarantee. Every attempt
+	// re-reads the facts the restore depends on — a window that was minimised,
+	// maximised, hidden, resized by the user, or replaced by a new generation must
+	// keep its current size, and a detached window is owned by nobody.
+	go func() {
+		defer b.endNudge(w)
+		start := time.Now()
+		for _, delay := range []time.Duration{32 * time.Millisecond, 150 * time.Millisecond, 500 * time.Millisecond} {
+			if wait := delay - time.Since(start); wait > 0 {
+				time.Sleep(wait)
 			}
-			// Re-read every fact the restore depends on. A window that was
-			// minimised, maximised, hidden, resized by the user, or replaced by a
-			// new generation must keep its current size — the captured one is
-			// stale and writing it back is exactly the drift this nudge caused.
 			if !b.nudgeRestoreAllowed(w, gen) {
 				slog.Debug("nudge restore skipped: window state changed")
 				return
 			}
 			if cw, ch := w.Size(); cw == width && ch >= height+1 && ch <= height+2 {
 				w.SetSize(width, height)
+				return
 			}
-		})
-	}
+		}
+	}()
 }
 
 // beginNudge claims the per-window nudge slot, reporting false when one is
@@ -963,17 +1009,26 @@ func (b *nativeBridge) endNudge(w *application.WebviewWindow) {
 }
 
 // nudgeRestoreAllowed reports whether a delayed size restore still targets the
-// state it was captured in: same window generation, still normal-sized and on
-// screen. The main window's generation is checked because the pointer alone does
-// not prove the window the user sees is the one this nudge belongs to.
+// state it was captured in: the same window (and, for the main window, the same
+// generation) is still on screen, normal-sized and not minimised. The pointer
+// alone does not prove the window the user sees is the one this nudge belongs to
+// — a replaced window keeps its pointer while something else takes the desktop.
 func (b *nativeBridge) nudgeRestoreAllowed(w *application.WebviewWindow, gen uint64) bool {
 	if w.IsMinimised() || !w.IsVisible() || w.IsMaximised() {
 		return false
 	}
-	if b.currentWindow() == w && b.windowGen.Load() != gen {
-		return false
+	return b.nudgeWindowOwned(w, gen)
+}
+
+// nudgeWindowOwned reports whether w is still a window the shell manages: the
+// current main window of that generation, or one of the auxiliary windows (pet,
+// in-app browser). A detached/replaced window is owned by nobody, so its stale
+// restore callbacks must stand down.
+func (b *nativeBridge) nudgeWindowOwned(w *application.WebviewWindow, gen uint64) bool {
+	if b.currentWindow() == w {
+		return b.windowGen.Load() == gen
 	}
-	return true
+	return b.pet.Load() == w || b.webWin.Load() == w
 }
 
 // beatEvidence is one liveness sample: when the page reported it and which
@@ -981,7 +1036,8 @@ func (b *nativeBridge) nudgeRestoreAllowed(w *application.WebviewWindow, gen uin
 // beats and frames out of its successor's verdict.
 type beatEvidence struct {
 	gen uint64
-	at  int64 // unix nanos
+
+	at int64 // unix nanos
 }
 
 // noteEvidence stores a sample unless the destination already holds newer
@@ -1040,6 +1096,79 @@ func (b *nativeBridge) nativeState(w *application.WebviewWindow) nativeWindowSta
 	return nativeWindowState{visible: w.IsVisible(), minimised: w.IsMinimised(), focused: w.IsFocused()}
 }
 
+// beatState is a whole heartbeat as received: which generation sent it, when,
+// and what it claimed about visibility, focus and the age of its last frame.
+// Current visibility is read from the newest of these — never from a historical
+// maximum of hidden timestamps, which used to excuse a stalled window forever
+// because it had been hidden (or painted once) at some earlier point.
+type beatState struct {
+	gen      uint64
+	at       int64 // unix nanos
+	hidden   bool
+	focused  bool
+	frameAge time.Duration // < 0: the page has never observed a frame
+}
+
+// windowShow identifies one show of one window: what was shown, its generation,
+// the show epoch (so evidence from an earlier show cannot vouch for a later one),
+// and the immutable moment it happened. A probe judges against this, never against
+// a global "last shown" that a second show would have overwritten.
+type windowShow struct {
+	win     *application.WebviewWindow
+	gen     uint64
+	epoch   uint64
+	shownAt time.Time
+}
+
+// probeClaim is one window show's acceptance task. Ownership is per show, and a
+// superseded claim learns about it through cancelled — releasing the slot is
+// keyed on pointer identity, so a finishing task can never clear its successor's
+// ownership.
+type probeClaim struct {
+	show      windowShow
+	firstShow bool
+	cancelled atomic.Bool
+}
+
+// claimProbe takes ownership of judging this show. It returns nil when this exact
+// show already has a running task (nothing to add), and supersedes a task that
+// belongs to an earlier show or another generation — that task then stops acting
+// instead of swallowing the new window's acceptance, which is what a single
+// global in-flight flag used to do.
+func (b *nativeBridge) claimProbe(show windowShow, firstShow bool) *probeClaim {
+	b.probeMu.Lock()
+	defer b.probeMu.Unlock()
+	if cur := b.probeOwner; cur != nil {
+		if cur.show == show {
+			return nil
+		}
+		cur.cancelled.Store(true)
+	}
+	c := &probeClaim{show: show, firstShow: firstShow}
+	b.probeOwner = c
+	return c
+}
+
+// releaseProbe frees the ownership slot if this task still holds it.
+func (b *nativeBridge) releaseProbe(c *probeClaim) {
+	b.probeMu.Lock()
+	defer b.probeMu.Unlock()
+	if b.probeOwner == c {
+		b.probeOwner = nil
+	}
+}
+
+// probeActive reports whether this task still owns the verdict. A superseded task
+// must not detach or replace anything.
+func (b *nativeBridge) probeActive(c *probeClaim) bool { return !c.cancelled.Load() }
+
+// probeBusy reports whether any acceptance task is running (test/diagnostic use).
+func (b *nativeBridge) probeBusy() bool {
+	b.probeMu.Lock()
+	defer b.probeMu.Unlock()
+	return b.probeOwner != nil
+}
+
 // Webview liveness timings. Every verdict is reached from evidence produced
 // AFTER a show, never from how long the page was quiet before one: a page has
 // many legitimate reasons to go silent in the background (system sleep freezes
@@ -1063,6 +1192,10 @@ const (
 	// legitimately lag one visibility beat behind; a surface that never comes
 	// back is the blank-shell case this whole mechanism exists for.
 	hiddenMismatchGrace = 2 * heartbeatInterval
+	// maxConsecutiveRevives bounds a failing repair loop: after this many
+	// replacements in a row without a single frame, the shell stops rebuilding and
+	// says so, instead of cycling windows every cooldown forever.
+	maxConsecutiveRevives = 3
 )
 
 // closeShouldQuit reports whether closing the window must terminate the app.
@@ -1161,13 +1294,23 @@ func (b *nativeBridge) evidenceAttrs(gen uint64, shownAt time.Time) []any {
 		}
 		return shownAt.Sub(time.Unix(0, ev.at)).Milliseconds()
 	}
-	return []any{
+	attrs := []any{
 		"gen", gen,
 		"beat_age_ms", age(&b.lastBeat),
 		"frame_age_ms", age(&b.lastFrame),
 		"hidden_beat_age_ms", age(&b.lastHiddenBeat),
 		"focus_beat_age_ms", age(&b.lastFocusBeat),
 	}
+	// A page that cannot state its generation is diagnostics only; surfacing it
+	// here is how a stale/older build gets spotted instead of silently ignored.
+	if u := b.lastUnknownBeat.Load(); u != nil {
+		attrs = append(attrs, "unknown_gen_beat_age_ms", shownAt.Sub(time.Unix(0, u.at)).Milliseconds())
+	}
+	if st := b.lastState.Load(); st != nil && st.gen == gen {
+		attrs = append(attrs, "latest_hidden", st.hidden, "latest_focused", st.focused,
+			"latest_frame_age_ms", st.frameAge.Milliseconds())
+	}
+	return attrs
 }
 
 // judgePage reads the post-show evidence of one window generation. Nothing
@@ -1214,41 +1357,57 @@ func (b *nativeBridge) detachStalled(w *application.WebviewWindow, now time.Time
 	return w
 }
 
-// probeAfterShow schedules the liveness verdict for a window the shell just
-// showed. Two failure modes a Show can't fix by itself: a renderer that died (no
-// beats at all) and a compositor that died while JS kept running (beats, no
-// frames — WebView2 across sleep/wake). A window that never painted at all —
-// including a freshly created replacement — counts as the second. The window is
-// replaced rather than reloaded because a broken WebView2 surface survives
-// navigation. Runs off the UI thread; the window methods it calls marshal
-// themselves.
+// probeAfterShow schedules the liveness verdict for one window show. Two failure
+// modes a Show can't fix by itself: a renderer that died (no beats at all) and a
+// compositor that died while JS kept running (beats, no frames — WebView2 across
+// sleep/wake). A window that never painted at all — including a freshly created
+// replacement — counts as the second. The window is replaced rather than reloaded
+// because a broken WebView2 surface survives navigation. Runs off the UI thread;
+// the window methods it calls marshal themselves.
 //
 // firstFrame widens the wait: a newly created window has to load the page before
 // it can beat, so the restore probe's short timer would judge it too early.
-func (b *nativeBridge) probeAfterShow(shown *application.WebviewWindow, gen uint64, firstFrame bool) {
-	b.startProbe(shown, gen, firstFrame, true)
+func (b *nativeBridge) probeAfterShow(show windowShow, firstFrame bool) {
+	b.startProbe(show, firstFrame, true)
 }
 
-// startProbe runs one liveness verdict. allowRetry permits a single deferred
-// re-probe when the revive cooldown, rather than the window, refused the repair:
-// without it a cooldown refusal used to end the matter until the next show, which
-// is how a window that stayed broken through one cooldown never got repaired.
-func (b *nativeBridge) startProbe(shown *application.WebviewWindow, gen uint64, firstFrame, allowRetry bool) {
-	if shown == nil {
+// startProbe runs one liveness verdict for one show. Ownership is per show (see
+// claimProbe): a replacement created by this very probe gets its own task instead
+// of being swallowed by the flag the caller still holds. allowRetry permits a
+// single deferred re-probe when the revive cooldown, rather than the window,
+// refused the repair — without it a cooldown refusal ended the matter until the
+// next show.
+func (b *nativeBridge) startProbe(show windowShow, firstFrame, allowRetry bool) {
+	if show.win == nil {
 		return
 	}
-	if !b.probeInFlight.CompareAndSwap(false, true) {
+	claim := b.claimProbe(show, firstFrame)
+	if claim == nil {
+		// This exact show already has a task; a second verdict would judge the
+		// same evidence twice and could both reach for the window.
+		slog.Debug("show probe: already judging this show", "gen", show.gen, "epoch", show.epoch)
 		return
 	}
-	shownAt := time.Now()
+	gen, shownAt := show.gen, show.shownAt
+	attrs := func(extra ...any) []any {
+		return append(extra, b.evidenceAttrs(gen, shownAt)...)
+	}
 	go func() {
-		defer b.probeInFlight.Store(false)
+		defer b.releaseProbe(claim)
 		delay := b.probeDelay()
 		if firstFrame {
 			delay = b.firstFrameDelay()
 		}
 		time.Sleep(delay)
-		state := b.nativeState(shown)
+		if !b.probeActive(claim) {
+			slog.Debug("show probe: superseded by a newer show before judging", "gen", gen, "epoch", show.epoch)
+			return
+		}
+		if b.currentWindow() != show.win {
+			slog.Debug("show probe: window was replaced before judging", "gen", gen, "epoch", show.epoch)
+			return
+		}
+		state := b.nativeState(show.win)
 		verdict := b.judgePage(shownAt, gen, state.statesWindow())
 		if verdict == pageSilent {
 			// Silence is ambiguous — a wedged hub or a blocked main thread
@@ -1256,7 +1415,10 @@ func (b *nativeBridge) startProbe(shown *application.WebviewWindow, gen uint64, 
 			// user's page state for nothing. Give it one more cycle; only
 			// persistent silence (or a black verdict by then) is acted on.
 			time.Sleep(b.probeDelay())
-			state = b.nativeState(shown)
+			if !b.probeActive(claim) {
+				return
+			}
+			state = b.nativeState(show.win)
 			verdict = b.judgePage(shownAt, gen, state.statesWindow())
 		}
 		if verdict == pageHiddenMismatch {
@@ -1266,11 +1428,14 @@ func (b *nativeBridge) startProbe(shown *application.WebviewWindow, gen uint64, 
 			// actually in the foreground — is a lost surface. A merely occluded
 			// or backgrounded window reports hidden legitimately.
 			time.Sleep(b.mismatchGrace())
-			state = b.nativeState(shown)
+			if !b.probeActive(claim) {
+				return
+			}
+			state = b.nativeState(show.win)
 			verdict = b.judgePage(shownAt, gen, state.statesWindow())
 			if verdict != pageHealthy && !state.focused {
 				slog.Warn("show probe: page reports hidden while the native window is up, but the window is not in the foreground; leaving it",
-					append([]any{"verdict", verdictLabel(verdict), "native_focused", state.focused}, b.evidenceAttrs(gen, shownAt)...)...)
+					attrs("verdict", verdictLabel(verdict), "native_focused", state.focused)...)
 				return
 			}
 		}
@@ -1278,7 +1443,8 @@ func (b *nativeBridge) startProbe(shown *application.WebviewWindow, gen uint64, 
 			// Info, not Debug: a healthy verdict is the evidence a black-window
 			// report needs ("the shell checked and the page was alive"), and a
 			// Debug line is absent from the logs users actually send.
-			slog.Info("show probe: healthy", b.evidenceAttrs(gen, shownAt)...)
+			b.reviveAttempts.Store(0)
+			slog.Info("show probe: healthy", attrs()...)
 			return
 		}
 		// The user closed (hid) the window while the probe slept. Replacing it
@@ -1287,73 +1453,165 @@ func (b *nativeBridge) startProbe(shown *application.WebviewWindow, gen uint64, 
 		// quiet. Nothing is lost: the next show probes again from scratch.
 		if b.hidden.Load() {
 			slog.Debug("show probe: verdict ignored, window was hidden again",
-				append([]any{"verdict", verdictLabel(verdict)}, b.evidenceAttrs(gen, shownAt)...)...)
+				attrs("verdict", verdictLabel(verdict))...)
+			return
+		}
+		if !b.probeActive(claim) {
+			return
+		}
+		if n := b.reviveAttempts.Load(); n >= maxConsecutiveRevives {
+			slog.Error("show probe: revive budget exhausted; leaving the window as-is",
+				attrs("verdict", verdictLabel(verdict), "attempts", n)...)
 			return
 		}
 		now := time.Now()
-		old := b.detachStalled(shown, now)
+		old := b.detachStalled(show.win, now)
 		if old == nil {
-			attrs := append([]any{"verdict", verdictLabel(verdict)}, b.evidenceAttrs(gen, shownAt)...)
-			if allowRetry && b.currentWindow() == shown && !b.reviveAllowed(now) {
+			if allowRetry && b.currentWindow() == show.win && !b.reviveAllowed(now) {
 				wait := reviveCooldown - now.Sub(time.Unix(0, b.lastRevive.Load())) + time.Second
 				slog.Warn("show probe: stalled, revive deferred until the cooldown expires",
-					append(attrs, "retry_in_ms", wait.Milliseconds())...)
-				time.AfterFunc(wait, func() { b.startProbe(shown, gen, false, false) })
+					attrs("verdict", verdictLabel(verdict), "retry_in_ms", wait.Milliseconds())...)
+				time.AfterFunc(wait, func() { b.startProbe(show, false, false) })
 				return
 			}
-			slog.Warn("show probe: stalled, revive refused (superseded)", attrs...)
+			slog.Warn("show probe: stalled, revive refused (superseded or cooling down)",
+				attrs("verdict", verdictLabel(verdict))...)
 			return
 		}
-		slog.Warn("show probe: reviving window",
-			append([]any{"verdict", verdictLabel(verdict)}, b.evidenceAttrs(gen, shownAt)...)...)
-		b.revive(old)
+		slog.Warn("show probe: reviving window", attrs("verdict", verdictLabel(verdict))...)
+		b.revive(old, gen)
 	}()
 }
 
-// revive brings up a replacement for a window whose page can't be saved. The
-// new window is created BEFORE the corpse is closed — Wails' Windows backend
-// posts a quit message when its window map empties (unregisterWindow, which does
-// not consult ShouldQuit), and macOS/Linux quit on last-window-close unless the
-// hub keeps running in the background. The corpse is retired only once the
-// replacement has actually painted (or its first-frame budget ran out): creating
-// a window proves a call was made, not that the user can see anything. If the
-// replacement never paints it stays up — with its own probe/watchdog retry — so
-// the failure is visible in the log instead of a silent black shell.
-// Indirected through a field so tests can observe the decision without a live
+// revive repairs a window whose page can't be saved, as an explicit
+// prepare → accept → commit/rollback sequence:
+//
+//	prepare  — create the replacement while the old window still exists. Wails'
+//	           Windows backend posts a quit message when its window map empties,
+//	           so closing first would race the shell's own survival.
+//	accept   — wait, bounded, for the replacement's own first frame. Creating a
+//	           window only proves a call was made.
+//	commit    — on that frame, retire the old window.
+//	rollback — if the replacement never paints (or creation failed), close it,
+//	           take the old window back under management and log the failure, so
+//	           the shell always has exactly one managed window and a later show
+//	           can try again.
+//
+// Indirected through reviveFn so tests can observe the decision without a live
 // Wails app.
-func (b *nativeBridge) revive(old *application.WebviewWindow) {
+func (b *nativeBridge) revive(old *application.WebviewWindow, oldGen uint64) {
 	if b.reviveFn != nil {
 		b.reviveFn(old)
 		return
 	}
-	slog.Warn("revive: creating a replacement window (the old one retires once the replacement paints)")
-	win, gen := b.showWindowAtRecovering("", true)
-	if win == nil {
-		slog.Error("revive: replacement window was never created")
+	attempt := b.reviveAttempts.Add(1)
+	slog.Warn("revive: creating a replacement window", "attempt", attempt, "old_gen", oldGen)
+	show, _ := b.showWindowAtRecovering("", true)
+	if show.win == nil {
+		slog.Error("revive: replacement window was never created; taking the old window back")
+		if !b.reattach(old, oldGen, b.windowGen.Load()) {
+			slog.Error("revive: rollback failed — the old window could not be re-attached")
+		}
 		return
 	}
-	slog.Info("revive: replacement window requested", "gen", gen)
-	go func() {
-		defer func() {
-			if old != nil {
-				old.Close()
-			}
-		}()
-		deadline := time.Now().Add(b.firstFrameDelay())
-		for time.Now().Before(deadline) {
-			if b.currentWindow() != win {
-				slog.Warn("revive: replacement window was superseded before it painted", "gen", gen)
-				return
-			}
-			if evidenceAfter(&b.lastFrame, gen, time.Unix(0, b.lastShownAt.Load())) {
-				slog.Warn("revive: replacement window painted and is ready", "gen", gen)
-				return
-			}
-			time.Sleep(250 * time.Millisecond)
+	slog.Info("revive: replacement window requested", "gen", show.gen, "epoch", show.epoch)
+	go b.awaitReplacement(show, old, oldGen)
+}
+
+// awaitReplacement waits for the replacement's first frame, then commits the
+// swap. Acceptance pauses while the user has the window put away: a hidden or
+// minimised window is not a failed load, and turning it into one would pop a
+// fresh window onto the screen.
+func (b *nativeBridge) awaitReplacement(show windowShow, old *application.WebviewWindow, oldGen uint64) {
+	deadline := time.Now().Add(b.firstFrameDelay())
+	for {
+		if b.currentWindow() != show.win {
+			// Something else already manages the desktop; this replacement is an
+			// orphan, so retire it and leave the old window to that successor.
+			slog.Warn("revive: replacement was superseded before it painted", "gen", show.gen)
+			b.retireWindow(show.win)
+			return
 		}
-		slog.Error("revive: replacement window never painted; keeping it for the probe/watchdog retry",
-			"gen", gen, "waited_ms", b.firstFrameDelay().Milliseconds())
-	}()
+		if evidenceAfter(&b.lastFrame, show.gen, show.shownAt) {
+			// The page produced a frame of THIS generation: the surface is back.
+			// rAF is not proof that the final pixels reach the screen — see the
+			// scene/observation limits in the reports — but it is the strongest
+			// signal the page itself can give.
+			b.reviveAttempts.Store(0)
+			slog.Warn("revive: replacement observed a frame (rAF; not proof of on-screen pixels)",
+				"gen", show.gen, "epoch", show.epoch)
+			b.retireWindow(old)
+			return
+		}
+		if b.hidden.Load() || !b.nativeState(show.win).statesWindow() {
+			// The user put the window away mid-acceptance: pause the budget until
+			// it is shown again instead of judging a legitimate hide as a failure.
+			pausedAt := time.Now()
+			for b.hidden.Load() || !b.nativeState(show.win).statesWindow() {
+				time.Sleep(500 * time.Millisecond)
+				if b.currentWindow() != show.win {
+					b.retireWindow(show.win)
+					return
+				}
+			}
+			deadline = deadline.Add(time.Since(pausedAt))
+			continue
+		}
+		if time.Now().After(deadline) {
+			b.rollbackReplacement(show, old, oldGen)
+			return
+		}
+		time.Sleep(250 * time.Millisecond)
+	}
+}
+
+// retireWindow closes a window that is no longer wanted. Seam-friendly so tests
+// can count retirements without a live Wails app.
+func (b *nativeBridge) retireWindow(w *application.WebviewWindow) {
+	if w == nil {
+		return
+	}
+	if b.testRetire != nil {
+		b.testRetire(w)
+		return
+	}
+	w.Close()
+}
+
+// rollbackReplacement undoes a failed repair: the blank replacement is closed and
+// the old window becomes the managed window again (its generation restored, so
+// its page's beats keep counting). Failure is logged, and the revive budget keeps
+// a genuinely broken hub from cycling windows forever.
+func (b *nativeBridge) rollbackReplacement(show windowShow, old *application.WebviewWindow, oldGen uint64) {
+	slog.Error("revive: replacement never produced a frame; rolling back",
+		"gen", show.gen, "epoch", show.epoch, "old_gen", oldGen,
+		"waited_ms", b.firstFrameDelay().Milliseconds())
+	if !b.reattach(old, oldGen, show.gen) {
+		slog.Error("revive: rollback could not take the old window back; leaving the replacement in place",
+			"gen", show.gen)
+		b.retireWindow(show.win)
+		return
+	}
+	b.retireWindow(show.win)
+}
+
+// reattach installs old as the current window again, provided the shell still
+// points at the replacement of newGen. Comparing the generation keeps a newer
+// replacement from being overwritten by an older rollback; the pointer check
+// would wrongly refuse the normal case, where the failed replacement is still
+// the current window.
+func (b *nativeBridge) reattach(old *application.WebviewWindow, oldGen, newGen uint64) bool {
+	if old == nil {
+		return false
+	}
+	b.windowMu.Lock()
+	defer b.windowMu.Unlock()
+	if b.windowGen.Load() != newGen {
+		return false
+	}
+	b.window = old
+	b.windowGen.Store(oldGen)
+	return true
 }
 
 // probeDelay is frameProbeDelay unless a test shortened it.
@@ -1389,11 +1647,11 @@ func (b *nativeBridge) mismatchGrace() time.Duration {
 // state and replaces the window.
 //
 // Every condition must hold, so the common legitimate silences never rebuild:
-// the native window is on screen and in the foreground RIGHT NOW, the page beats
-// and holds focus right now, and no frame has landed for three minutes. A hidden
-// report newer than the last frame also means no frames were owed. The conditions
-// are all read as of NOW: a window that happened to be focused ten minutes ago
-// and a heartbeat that stopped an hour ago describe nothing current.
+// the native window is on screen and in the foreground RIGHT NOW, the page is
+// beating right now, and its own latest report says frames are owed but stale (or
+// have never been produced). Everything is read as of NOW — the newest heartbeat
+// decides whether the page is hidden or focused, so a historical hidden report (or
+// one frame that landed an hour ago) can no longer excuse a stalled window forever.
 const (
 	blackWatchInterval = 30 * time.Second
 	blackFrameStall    = 3 * time.Minute
@@ -1427,7 +1685,11 @@ func (b *nativeBridge) checkBlackWindow(now time.Time) {
 	// JS must still be beating, and recently. No beats is a different failure
 	// (dead renderer / wedged hub) and belongs to the probe's silence path; the
 	// watchdog must not rebuild a window whose page simply stopped reporting.
-	if age := evidenceAge(&b.lastBeat, gen, now); age < 0 || age > 2*heartbeatInterval {
+	beat := b.lastState.Load()
+	if beat == nil || beat.gen != gen {
+		return
+	}
+	if age := now.Sub(time.Unix(0, beat.at)); age < 0 || age > 2*heartbeatInterval {
 		return
 	}
 	// A window shown recently is still loading or already under the show probe's
@@ -1435,32 +1697,40 @@ func (b *nativeBridge) checkBlackWindow(now time.Time) {
 	if shown := b.lastShownAt.Load(); shown == 0 || now.Sub(time.Unix(0, shown)) < blackFrameStall {
 		return
 	}
-	frameAge := evidenceAge(&b.lastFrame, gen, now)
-	if frameAge >= 0 && frameAge < blackFrameStall {
+	var frameAge time.Duration
+	if beat.hidden && !beat.focused {
+		// Hidden AND unfocused from the page's own point of view: a locked
+		// session, a sleeping display or another app in front. No frames are owed.
+		// A page that claims hidden while claiming focus, on a native window that
+		// is visible and focused, is the stuck-visibility case and falls through
+		// to the repair.
 		return
 	}
-	// A hidden report newer than the last frame means the page owed no frames —
-	// but only if it actually painted since the show. A page that has claimed
-	// hidden since the window came up, while the native window is visible and
-	// focused (checked above), is the stuck-visibility half of the blank-shell
-	// case: waiting longer cannot turn it into a paint, so it falls through to
-	// the repair instead of excusing itself.
-	if hidden := b.lastHiddenBeat.Load(); hidden != nil && hidden.gen == gen {
-		frame := b.lastFrame.Load()
-		paintedSinceShow := frame != nil && frame.gen == gen && frame.at > b.lastShownAt.Load()
-		if paintedSinceShow || (frame != nil && frame.gen == gen && hidden.at <= frame.at) {
-			return
+	if beat.frameAge < 0 {
+		// The page's newest report says it never produced a frame. Combined with a
+		// visible, focused native window and fresh beats, that is black-from-birth.
+		frameAge = -1
+	} else {
+		frameAge = beat.frameAge
+		if frameAge < blackFrameStall {
+			return // frames are flowing
 		}
 	}
-	// All conditions hold: this generation has produced no frame for three
-	// minutes while its window is on screen and focused with JS alive. That is
-	// the stuck-compositor case — including a window that never painted once.
+	// All conditions hold: the current generation has produced no fresh frame for
+	// three minutes (or never), while its window is on screen and focused with JS
+	// alive. That is the stuck-compositor case.
 	attrs := []any{
 		"gen", gen,
 		"frame_age_s", int64(frameAge.Seconds()),
-		"beat_age_s", int64(evidenceAge(&b.lastBeat, gen, now).Seconds()),
+		"beat_age_s", int64(now.Sub(time.Unix(0, beat.at)).Seconds()),
+		"latest_hidden", beat.hidden,
 	}
-	slog.Warn("black-window watchdog: no frame for 3m while visible and focused", attrs...)
+	slog.Warn("black-window watchdog: no fresh frame while visible and focused", attrs...)
+	if n := b.reviveAttempts.Load(); n >= maxConsecutiveRevives {
+		slog.Error("black-window watchdog: revive budget exhausted; leaving the window as-is",
+			append(attrs, "attempts", n)...)
+		return
+	}
 	if !b.reviveAllowed(now) {
 		slog.Warn("black-window watchdog: revive refused (cooldown)", attrs...)
 		return
@@ -1470,7 +1740,7 @@ func (b *nativeBridge) checkBlackWindow(now time.Time) {
 		slog.Warn("black-window watchdog: revive refused (superseded)", attrs...)
 		return
 	}
-	b.revive(old)
+	b.revive(old, gen)
 }
 
 // Heartbeat implements server.NativeBridge: the page beats every
@@ -1484,12 +1754,35 @@ func (b *nativeBridge) Heartbeat(frameAgeMS int64, hidden bool, focused bool, wi
 	now := time.Now()
 	gen := windowGen
 	if gen == 0 {
-		// A page built before the generation marker (or one that lost its query)
-		// still owns the current window; treating it as a foreign generation
-		// would turn every one of its beats into silence.
-		gen = b.windowGen.Load()
+		// Unknown generation: diagnostics only. Attributing it to the current
+		// window would let a stale page (an older build, or one that lost its
+		// query) vouch for — or condemn — a window it does not belong to. It is
+		// logged through evidenceAttrs instead, which is how such a page gets
+		// spotted rather than silently accepted.
+		noteEvidence(&b.lastUnknownBeat, b.windowGen.Load(), now.UnixNano())
+		return
 	}
 	noteEvidence(&b.lastBeat, gen, now.UnixNano())
+	// The newest whole report decides what the page owes right now: keeping only
+	// per-event maxima made a historical hidden beat (or one old frame) excuse a
+	// stalled window forever.
+	state := &beatState{gen: gen, at: now.UnixNano(), hidden: hidden, focused: focused, frameAge: -1}
+	if frameAgeMS >= 0 {
+		age := time.Duration(frameAgeMS) * time.Millisecond
+		if frameAgeMS > int64(maxReportedFrameAge/time.Millisecond) {
+			age = maxReportedFrameAge
+		}
+		state.frameAge = age
+	}
+	for {
+		prev := b.lastState.Load()
+		if prev != nil && gen < prev.gen {
+			return // a replaced window's late report never overrides its successor
+		}
+		if b.lastState.CompareAndSwap(prev, state) {
+			break
+		}
+	}
 	if focused && !hidden {
 		// The page is visible and holds the foreground slot. Only beats from
 		// this state may drive the black-window watchdog: a window behind
@@ -1509,14 +1802,10 @@ func (b *nativeBridge) Heartbeat(frameAgeMS int64, hidden bool, focused bool, wi
 		// evidence — this is the black-window signature, not an excuse.
 		return
 	}
-	age := time.Duration(frameAgeMS) * time.Millisecond
-	if frameAgeMS > int64(maxReportedFrameAge/time.Millisecond) {
-		age = maxReportedFrameAge
-	}
 	// noteEvidence keeps this monotonic: a stale report (a focus beat whose rAF
 	// has not ticked yet, clock skew, a hostile local caller) must never erase
 	// newer evidence.
-	noteEvidence(&b.lastFrame, gen, now.Add(-age).UnixNano())
+	noteEvidence(&b.lastFrame, gen, now.Add(-state.frameAge).UnixNano())
 }
 
 // confirm shows a modal question dialog and reports whether the user chose the

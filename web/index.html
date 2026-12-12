@@ -41,6 +41,12 @@
       if(off){
         if(root&&root.parentNode)root.parentNode.removeChild(root);
         window.__DSH_STARTUP_SKIP__=true;
+        /* A repair window's later same-window reloads must skip too. The query
+           is preserved across routes by the shell, but writing the session
+           marker makes the page itself remember, so a reload cannot fall back
+           into the startup flow. Not written for the user's own preference
+           (atlr.startupAnim) — that must stay a choice, not a side effect. */
+        if(recover){try{sessionStorage.setItem('dsh-startup-screen:shown','1')}catch(e){}}
         return;
       }
       document.documentElement.classList.add('dsu-lock');

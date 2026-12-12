@@ -55,6 +55,13 @@ func TestShellURL(t *testing.T) {
 		}
 	}
 
+	// A repair window's route navigation must keep the exact same query: a changed
+	// query turns a pure hashchange into a full page load that replays the splash.
+	route := shellURL(base, "settings", 3, true)
+	if shellURL(base, "", 3, true) != strings.SplitN(route, "#", 2)[0] {
+		t.Errorf("route navigation changed the query: %q", route)
+	}
+
 	// The marker must survive on every variant — it is the sole nativeShell signal.
 	if got := shellURL(base, "x", 2, true); !strings.Contains(got, "shell=octo-desktop") {
 		t.Fatalf("shellURL dropped the desktop marker: %q", got)
@@ -80,6 +87,11 @@ func setEvidence(dst *atomic.Pointer[beatEvidence], gen uint64, at time.Time) {
 	noteEvidence(dst, gen, at.UnixNano())
 }
 
+// showAt builds the show record a probe would receive for a fresh show of win.
+func showAt(win *application.WebviewWindow, gen, epoch uint64) windowShow {
+	return windowShow{win: win, gen: gen, epoch: epoch, shownAt: time.Now()}
+}
+
 // TestJudgePage covers the feature's central decision, whose two failure
 // directions are both expensive: a wrong "healthy" leaves the user staring at a
 // black window forever, and a wrong "black" destroys a working one (losing the
@@ -92,6 +104,7 @@ func setEvidence(dst *atomic.Pointer[beatEvidence], gen uint64, at time.Time) {
 // no frames, but the same report while the shell IS showing it is the
 // restored-but-blank failure.
 func TestJudgePage(t *testing.T) {
+	const gen = 1
 	shownAt := time.Now()
 	before, after := shownAt.Add(-time.Minute), shownAt.Add(time.Second)
 	cases := []struct {
@@ -113,10 +126,10 @@ func TestJudgePage(t *testing.T) {
 	}
 	for _, tc := range cases {
 		b := &nativeBridge{}
-		setEvidence(&b.lastFrame, 0, tc.frameAt)
-		setEvidence(&b.lastHiddenBeat, 0, tc.hiddenAt)
-		setEvidence(&b.lastBeat, 0, tc.beatAt)
-		if got := b.judgePage(shownAt, 0, tc.native); got != tc.want {
+		setEvidence(&b.lastFrame, gen, tc.frameAt)
+		setEvidence(&b.lastHiddenBeat, gen, tc.hiddenAt)
+		setEvidence(&b.lastBeat, gen, tc.beatAt)
+		if got := b.judgePage(shownAt, gen, tc.native); got != tc.want {
 			t.Errorf("%s: judgePage = %v, want %v", tc.name, got, tc.want)
 		}
 	}
@@ -151,6 +164,7 @@ func TestJudgePageIgnoresOtherGenerations(t *testing.T) {
 // with it a replacement window that also came up black, which is precisely when
 // the retry matters. A visible page that beats without ever painting is black.
 func TestJudgePageBlackFromBirth(t *testing.T) {
+	const gen = 1
 	// Back off the show anchor: CI clocks (Windows ~0.5ms, virtualised macOS)
 	// can return the same time.Now() value for the show and the beats, and
 	// judgePage's After() is strict — equal timestamps would read as pre-show
@@ -159,23 +173,25 @@ func TestJudgePageBlackFromBirth(t *testing.T) {
 	shownAt := time.Now().Add(-time.Millisecond)
 
 	b := &nativeBridge{}
+	b.windowGen.Store(gen)
 	for i := 0; i < 5; i++ {
-		b.Heartbeat(-1, false, false, 0) // visible, rAF never fires
+		b.Heartbeat(-1, false, false, gen) // visible, rAF never fires
 	}
-	if got := b.judgePage(shownAt, 0, true); got != pageBlack {
+	if got := b.judgePage(shownAt, gen, true); got != pageBlack {
 		t.Errorf("visible page that never painted: judgePage = %v, want pageBlack", got)
 	}
 
 	b2 := &nativeBridge{}
+	b2.windowGen.Store(gen)
 	for i := 0; i < 5; i++ {
-		b2.Heartbeat(-1, true, false, 0) // same beats, but hidden
+		b2.Heartbeat(-1, true, false, gen) // same beats, but hidden
 	}
-	if got := b2.judgePage(shownAt, 0, false); got != pageHealthy {
+	if got := b2.judgePage(shownAt, gen, false); got != pageHealthy {
 		t.Errorf("hidden page with the native window down: judgePage = %v, want pageHealthy", got)
 	}
 	// The same hidden beats are a mismatch when the shell shows the window:
 	// that is the restored-but-blank state the old judge called healthy.
-	if got := b2.judgePage(shownAt, 0, true); got != pageHiddenMismatch {
+	if got := b2.judgePage(shownAt, gen, true); got != pageHiddenMismatch {
 		t.Errorf("hidden page with the native window up: judgePage = %v, want pageHiddenMismatch", got)
 	}
 }
@@ -184,17 +200,18 @@ func TestJudgePageBlackFromBirth(t *testing.T) {
 // frozen for hours (so every timestamp is ancient) that reports in right after
 // the show is healthy. Judging the pre-show gap instead would destroy it.
 func TestJudgePageIgnoresPreShowSilence(t *testing.T) {
+	const gen = 1
 	shownAt := time.Now()
 	b := &nativeBridge{}
-	setEvidence(&b.lastBeat, 0, shownAt.Add(-8*time.Hour)) // asleep all night
-	setEvidence(&b.lastFrame, 0, shownAt.Add(-8*time.Hour))
-	if got := b.judgePage(shownAt, 0, true); got != pageSilent {
+	setEvidence(&b.lastBeat, gen, shownAt.Add(-8*time.Hour)) // asleep all night
+	setEvidence(&b.lastFrame, gen, shownAt.Add(-8*time.Hour))
+	if got := b.judgePage(shownAt, gen, true); got != pageSilent {
 		t.Fatalf("precondition: judgePage = %v, want pageSilent with only pre-show evidence", got)
 	}
 	// The page wakes and paints after the show.
-	setEvidence(&b.lastBeat, 0, shownAt.Add(200*time.Millisecond))
-	setEvidence(&b.lastFrame, 0, shownAt.Add(200*time.Millisecond))
-	if got := b.judgePage(shownAt, 0, true); got != pageHealthy {
+	setEvidence(&b.lastBeat, gen, shownAt.Add(200*time.Millisecond))
+	setEvidence(&b.lastFrame, gen, shownAt.Add(200*time.Millisecond))
+	if got := b.judgePage(shownAt, gen, true); got != pageHealthy {
 		t.Errorf("judgePage = %v, want pageHealthy: painting after the show clears it however long it slept", got)
 	}
 }
@@ -218,16 +235,18 @@ func TestReviveAllowed(t *testing.T) {
 	}
 }
 
-// TestHeartbeatSignals pins the three things a beat can say, including the two
-// ways a stale or hostile report must NOT erase good evidence: lastFrame only
-// moves forward, and an absurd frame age is clamped rather than trusted (any
-// local process can reach this endpoint on loopback).
+// TestHeartbeatSignals pins what a beat can say, including the ways a stale or
+// hostile report must NOT erase good evidence: per-generation evidence only moves
+// forward, and an absurd frame age is clamped rather than trusted (any local
+// process can reach this endpoint on loopback).
 func TestHeartbeatSignals(t *testing.T) {
+	const gen = 1
 	b := &nativeBridge{}
+	b.windowGen.Store(gen)
 
 	// Visible beat: records JS liveness and a frame time derived from the age.
 	before := time.Now()
-	b.Heartbeat(3000, false, false, 0)
+	b.Heartbeat(3000, false, false, gen)
 	after := time.Now()
 	if beat := time.Unix(0, b.lastBeat.Load().at); beat.Before(before) || beat.After(after) {
 		t.Errorf("lastBeat = %v, want within [%v, %v]", beat, before, after)
@@ -239,22 +258,28 @@ func TestHeartbeatSignals(t *testing.T) {
 	if b.lastHiddenBeat.Load() != nil {
 		t.Error("a visible beat must not record a hidden beat")
 	}
+	if st := b.lastState.Load(); st == nil || st.hidden || st.gen != gen {
+		t.Errorf("lastState = %+v, want the newest visible report of generation %d", st, gen)
+	}
 
 	// Hidden beat: records liveness + "owes no frames", and leaves the frame
 	// evidence untouched.
 	frameBefore := b.lastFrame.Load()
-	b.Heartbeat(-1, true, false, 0)
+	b.Heartbeat(-1, true, false, gen)
 	if b.lastHiddenBeat.Load() == nil {
 		t.Error("a hidden beat must be recorded so the probe expects no frames")
 	}
 	if b.lastFrame.Load() != frameBefore {
 		t.Error("a hidden beat must not touch lastFrame")
 	}
+	if st := b.lastState.Load(); st == nil || !st.hidden {
+		t.Error("the newest report must say hidden, so current visibility is decided from it")
+	}
 
 	// Visible with no frame yet: liveness only. It must NOT be filed as
 	// "owes no frames" — that is the black-window signature.
 	hiddenBefore := b.lastHiddenBeat.Load()
-	b.Heartbeat(-1, false, false, 0)
+	b.Heartbeat(-1, false, false, gen)
 	if b.lastHiddenBeat.Load() != hiddenBefore {
 		t.Error("a visible never-painted beat must not count as hidden")
 	}
@@ -264,9 +289,9 @@ func TestHeartbeatSignals(t *testing.T) {
 
 	// Monotonic: a stale report (a focus beat whose rAF has not ticked yet,
 	// clock skew) must not move lastFrame backwards.
-	b.Heartbeat(0, false, false, 0) // fresh frame, now
+	b.Heartbeat(0, false, false, gen) // fresh frame, now
 	newest := b.lastFrame.Load()
-	b.Heartbeat(int64(time.Minute/time.Millisecond), false, false, 0) // claims a minute-old frame
+	b.Heartbeat(int64(time.Minute/time.Millisecond), false, false, gen) // claims a minute-old frame
 	if b.lastFrame.Load() != newest {
 		t.Error("a staler frame report must not overwrite newer frame evidence")
 	}
@@ -274,7 +299,8 @@ func TestHeartbeatSignals(t *testing.T) {
 	// Clamp: an absurd age can't push lastFrame into the distant past (which,
 	// with the monotonic rule, is the only way to fake a stall).
 	b2 := &nativeBridge{}
-	b2.Heartbeat(1<<62, false, false, 0)
+	b2.windowGen.Store(gen)
+	b2.Heartbeat(1<<62, false, false, gen)
 	if age := time.Since(time.Unix(0, b2.lastFrame.Load().at)); age > maxReportedFrameAge+time.Minute {
 		t.Errorf("frame age clamp failed: lastFrame is %v old", age)
 	}
@@ -294,10 +320,30 @@ func TestHeartbeatSignals(t *testing.T) {
 	}
 }
 
-// TestProbeConstants pins the relationship the protocol depends on: the probe
-// must outlast at least two scheduled beats, so a page that came back has
-// certainly reported in before any verdict. A future tweak to one constant
-// that breaks this would otherwise silently start destroying healthy windows.
+// TestHeartbeatUnknownGenerationIsDiagnosticOnly pins the compatibility decision:
+// a page that cannot state its generation is recorded for diagnosis but never
+// used as evidence, so it cannot vouch for (or condemn) a window it may not
+// belong to.
+func TestHeartbeatUnknownGenerationIsDiagnosticOnly(t *testing.T) {
+	const gen = 2
+	b := &nativeBridge{}
+	b.windowGen.Store(gen)
+
+	b.Heartbeat(0, false, true, 0) // older build, or lost its query
+	if b.lastBeat.Load() != nil || b.lastFrame.Load() != nil || b.lastState.Load() != nil {
+		t.Error("an unknown-generation beat must not enter the evidence slots")
+	}
+	if b.lastUnknownBeat.Load() == nil {
+		t.Error("an unknown-generation beat must still be recorded for diagnosis")
+	}
+	if got := b.judgePage(time.Now().Add(-time.Second), gen, true); got != pageSilent {
+		t.Errorf("judgePage = %v, want pageSilent: an unknown generation is not evidence", got)
+	}
+}
+
+// TestProbeConstants pins the relationships the protocol depends on. A future
+// tweak to one constant that breaks them would silently start destroying healthy
+// windows — or stop repairing broken ones.
 func TestProbeConstants(t *testing.T) {
 	if frameProbeDelay <= 2*heartbeatInterval {
 		t.Errorf("frameProbeDelay (%v) must exceed two beats (%v)", frameProbeDelay, 2*heartbeatInterval)
@@ -312,6 +358,9 @@ func TestProbeConstants(t *testing.T) {
 	if hiddenMismatchGrace <= heartbeatInterval {
 		t.Errorf("hiddenMismatchGrace (%v) must outlast one beat (%v) so a lagging visibility update is not read as a dead surface",
 			hiddenMismatchGrace, heartbeatInterval)
+	}
+	if maxConsecutiveRevives < 2 || maxConsecutiveRevives > 5 {
+		t.Errorf("maxConsecutiveRevives = %d, want a small bound (2..5) on failing repairs", maxConsecutiveRevives)
 	}
 }
 
@@ -350,31 +399,65 @@ func TestDetachStalledGuardsWindowIdentity(t *testing.T) {
 	}
 }
 
-// TestProbeAfterShowHealthyPathAndFlag covers the probe goroutine's two
-// bookkeeping duties: a healthy page short-circuits without touching the
-// window, and probeInFlight is always released — a leak there would silently
-// disable every future probe.
+// TestProbeOwnership pins per-show ownership, the fix for the probe that used to
+// swallow its own replacement's acceptance: a duplicate request for the same show
+// is collapsed, a request for a later show supersedes the running task, and a
+// finishing task can never release its successor's ownership.
+func TestProbeOwnership(t *testing.T) {
+	b := &nativeBridge{}
+	first := &application.WebviewWindow{}
+	second := &application.WebviewWindow{}
+	show1 := showAt(first, 1, 1)
+	show2 := showAt(second, 2, 2)
+
+	c1 := b.claimProbe(show1, false)
+	if c1 == nil {
+		t.Fatal("the first claim must be admitted")
+	}
+	if c := b.claimProbe(show1, false); c != nil {
+		t.Error("a second claim for the same show must be collapsed, not queued")
+	}
+	c2 := b.claimProbe(show2, true)
+	if c2 == nil {
+		t.Fatal("a claim for a new show must be admitted")
+	}
+	if b.probeActive(c1) {
+		t.Error("the superseded task must be cancelled so it cannot act")
+	}
+	if !b.probeActive(c2) {
+		t.Error("the new task must be active")
+	}
+	b.releaseProbe(c1) // the superseded task finishing must not free the successor
+	if !b.probeBusy() {
+		t.Error("releasing a superseded claim must not clear the current owner")
+	}
+	b.releaseProbe(c2)
+	if b.probeBusy() {
+		t.Error("releasing the current claim must free the slot")
+	}
+}
+
+// TestProbeAfterShowHealthyPathAndFlag covers the probe goroutine's bookkeeping:
+// a healthy page short-circuits without touching the window, and ownership is
+// always released — a leak there would silently disable every future probe.
 func TestProbeAfterShowHealthyPathAndFlag(t *testing.T) {
+	const gen = 1
 	win := &application.WebviewWindow{} // identity token; the healthy path calls nothing on it
 	b := &nativeBridge{window: win, testProbeDelay: 10 * time.Millisecond}
+	b.windowGen.Store(gen)
 
-	// Nil window: no probe, no flag left set.
-	b.probeAfterShow(nil, 0, false)
-	if b.probeInFlight.Load() {
-		t.Error("probeInFlight must not stay set when there is no window to probe")
+	// No window: no probe, no ownership left.
+	b.probeAfterShow(windowShow{}, false)
+	if b.probeBusy() {
+		t.Error("a show without a window must not take ownership")
 	}
 
 	// Healthy: a frame lands after the show, so the probe must leave the window
-	// attached and clear its flag.
-	setEvidence(&b.lastFrame, 0, time.Now().Add(time.Second))
-	b.probeAfterShow(win, 0, false)
-	deadline := time.Now().Add(2 * time.Second)
-	for b.probeInFlight.Load() && time.Now().Before(deadline) {
-		time.Sleep(5 * time.Millisecond)
-	}
-	if b.probeInFlight.Load() {
-		t.Fatal("probeInFlight leaked: future probes would never run")
-	}
+	// attached and clear its ownership.
+	show := showAt(win, gen, 1)
+	setEvidence(&b.lastFrame, gen, show.shownAt.Add(time.Second))
+	b.probeAfterShow(show, false)
+	waitProbeIdle(t, b)
 	if b.window != win {
 		t.Error("a healthy window must not be detached by the probe")
 	}
@@ -383,17 +466,31 @@ func TestProbeAfterShowHealthyPathAndFlag(t *testing.T) {
 	}
 }
 
-// TestProbeAfterShowRevivesBlackWindow covers the branch that actually repairs
-// a black window, through the reviveFn seam (the real one needs a live Wails
-// app). It pins two things the shell's own survival depends on: the window is
-// detached from the bridge BEFORE it is handed over for closing, and the revive
-// budget is consumed so a still-broken page can't loop.
+// waitProbeIdle waits for the acceptance task to finish.
+func waitProbeIdle(t *testing.T, b *nativeBridge) {
+	t.Helper()
+	deadline := time.Now().Add(2 * time.Second)
+	for b.probeBusy() && time.Now().Before(deadline) {
+		time.Sleep(5 * time.Millisecond)
+	}
+	if b.probeBusy() {
+		t.Fatal("probe ownership leaked: future probes would never run")
+	}
+}
+
+// TestProbeAfterShowRevivesBlackWindow covers the branch that actually repairs a
+// black window, through the reviveFn seam (the real one needs a live Wails app).
+// It pins what the shell's own survival depends on: the window is detached from
+// the bridge BEFORE it is handed over for closing, and the revive budget is
+// consumed so a still-broken page can't loop.
 func TestProbeAfterShowRevivesBlackWindow(t *testing.T) {
+	const gen = 1
 	win := &application.WebviewWindow{}
 	got := make(chan *application.WebviewWindow, 1)
 	var detachedAtHandover bool
 
 	b := &nativeBridge{window: win, testProbeDelay: 10 * time.Millisecond}
+	b.windowGen.Store(gen)
 	b.reviveFn = func(old *application.WebviewWindow) {
 		b.windowMu.Lock()
 		detachedAtHandover = b.window == nil
@@ -401,9 +498,9 @@ func TestProbeAfterShowRevivesBlackWindow(t *testing.T) {
 		got <- old
 	}
 
-	// Beats arrive, the page claims to be visible, no frame ever lands: black.
-	b.Heartbeat(-1, false, false, 0)
-	b.probeAfterShow(win, 0, false)
+	show := showAt(win, gen, 1)
+	b.Heartbeat(-1, false, false, gen) // visible, never painted → black
+	b.probeAfterShow(show, false)
 
 	select {
 	case old := <-got:
@@ -427,15 +524,17 @@ func TestProbeAfterShowRevivesBlackWindow(t *testing.T) {
 // so the window is only replaced if the silence persists. A page that reports in
 // during the second cycle keeps its state.
 func TestProbeAfterShowGivesSilenceASecondChance(t *testing.T) {
+	const gen = 1
 	win := &application.WebviewWindow{}
 	revived := make(chan struct{}, 1)
 	b := &nativeBridge{window: win, testProbeDelay: 30 * time.Millisecond}
+	b.windowGen.Store(gen)
 	b.reviveFn = func(*application.WebviewWindow) { revived <- struct{}{} }
 
-	b.probeAfterShow(win, 0, false) // no beats at all → pageSilent
+	b.probeAfterShow(showAt(win, gen, 1), false) // no beats at all → pageSilent
 	// Report in before the second cycle elapses.
 	time.Sleep(40 * time.Millisecond)
-	b.Heartbeat(0, false, false, 0)
+	b.Heartbeat(0, false, false, gen)
 
 	select {
 	case <-revived:
@@ -447,64 +546,87 @@ func TestProbeAfterShowGivesSilenceASecondChance(t *testing.T) {
 	}
 }
 
-// TestProbeAfterShowCollapsesConcurrentProbes pins the probeInFlight CAS: a
-// second probe requested while one is still running must be skipped, not
-// queued — two overlapping probes would judge overlapping windows of evidence
-// and could both reach for the window. The test parks the first probe inside
-// the revive hand-off, then asks for another probe against a fresh window
-// whose evidence would revive it if a second goroutine were actually running
-// (the revive cooldown is reset so it couldn't mask the attempt).
-func TestProbeAfterShowCollapsesConcurrentProbes(t *testing.T) {
+// TestProbeReplacementIsNotSwallowed pins the P1-1 fix end to end: a probe that
+// asks for a revive must not block the acceptance task of the replacement that
+// revive creates. The first probe is parked inside the revive hand-off (holding
+// its claim); a probe for the new window generation must still run and act.
+func TestProbeReplacementIsNotSwallowed(t *testing.T) {
 	first := &application.WebviewWindow{}
 	second := &application.WebviewWindow{}
 	release := make(chan struct{})
+	revived := make(chan *application.WebviewWindow, 2)
 	var revives atomic.Int32
 
-	b := &nativeBridge{window: first, testProbeDelay: 10 * time.Millisecond}
-	b.reviveFn = func(*application.WebviewWindow) {
-		revives.Add(1)
-		<-release // park the first probe with probeInFlight still held
+	b := &nativeBridge{window: first, testProbeDelay: 10 * time.Millisecond, testFirstFrame: 20 * time.Millisecond}
+	b.windowGen.Store(1)
+	b.reviveFn = func(old *application.WebviewWindow) {
+		revived <- old
+		if revives.Add(1) == 1 {
+			<-release // park the first probe while it still owns its claim
+		}
 	}
 
-	b.probeAfterShow(first, 0, false)
-	// Evidence must land AFTER the show to count: visible, never painted → black.
-	b.Heartbeat(-1, false, false, 0)
+	b.Heartbeat(-1, false, false, 1) // black evidence for generation 1
+	b.probeAfterShow(showAt(first, 1, 1), false)
 
-	// Wait until the first probe is parked inside the revive hand-off.
-	deadline := time.Now().Add(2 * time.Second)
-	for revives.Load() == 0 && time.Now().Before(deadline) {
-		time.Sleep(5 * time.Millisecond)
+	select {
+	case old := <-revived:
+		if old != first {
+			t.Errorf("revive got %v, want the probed window", old)
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("the first probe never reached the revive hand-off")
 	}
-	if revives.Load() != 1 {
-		t.Fatal("first probe never reached the revive")
-	}
-	if !b.probeInFlight.Load() {
-		t.Fatal("probeInFlight must stay held while the first probe runs")
+	if !b.probeBusy() {
+		t.Fatal("the first probe must still hold its claim while parked")
 	}
 
-	// A second show during the in-flight probe: its window has black evidence
-	// and (with the cooldown reset) would be revived IF a second probe
-	// goroutine were scheduled. The CAS must collapse it instead.
+	// The replacement appears while the first probe is parked.
 	b.windowMu.Lock()
 	b.window = second
 	b.windowMu.Unlock()
-	b.lastRevive.Store(0)
-	b.probeAfterShow(second, 0, false)
-	b.Heartbeat(-1, false, false, 0) // black evidence for the second window, after its show
+	b.windowGen.Store(2)
+	b.lastRevive.Store(0) // the cooldown must not mask the scheduling decision
+	b.probeAfterShow(showAt(second, 2, 2), true)
+	b.Heartbeat(-1, false, false, 2) // black evidence for generation 2
 
-	close(release) // let the first probe finish
-	time.Sleep(100 * time.Millisecond)
-	if n := revives.Load(); n != 1 {
-		t.Errorf("revives = %d, want 1 — the second probe was not collapsed", n)
+	select {
+	case old := <-revived:
+		if old != second {
+			t.Errorf("the second revive got %v, want the successor window", old)
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("the replacement's acceptance was swallowed by the probe it replaced")
 	}
-	if b.probeInFlight.Load() {
-		t.Error("probeInFlight leaked after the first probe finished")
+
+	close(release)
+	waitProbeIdle(t, b)
+}
+
+// TestProbeStopsAtReviveBudget pins the bound on failing repairs: once the budget
+// is spent, neither a probe nor the watchdog may keep creating windows.
+func TestProbeStopsAtReviveBudget(t *testing.T) {
+	const gen = 1
+	win := &application.WebviewWindow{}
+	revived := make(chan struct{}, 1)
+
+	b := &nativeBridge{window: win, testProbeDelay: 10 * time.Millisecond}
+	b.windowGen.Store(gen)
+	b.reviveAttempts.Store(maxConsecutiveRevives)
+	b.reviveFn = func(*application.WebviewWindow) { revived <- struct{}{} }
+
+	b.Heartbeat(-1, false, false, gen)
+	b.probeAfterShow(showAt(win, gen, 1), false)
+
+	select {
+	case <-revived:
+		t.Error("a spent revive budget must stop further rebuilds")
+	case <-time.After(300 * time.Millisecond):
 	}
-	b.windowMu.Lock()
-	if b.window != second {
-		t.Error("the collapsed probe must not touch the successor window")
+	waitProbeIdle(t, b)
+	if b.window != win {
+		t.Error("the window must stay attached when the budget refuses a revive")
 	}
-	b.windowMu.Unlock()
 }
 
 // TestCloseShouldQuit pins who owns the last-window-close quit on each
@@ -568,22 +690,23 @@ func TestCloseShouldHide(t *testing.T) {
 }
 
 // TestProbeAfterShowLeavesHiddenWindowAlone pins the interaction between
-// hide-on-close and the liveness probe. Before hide-on-close a close cleared
-// b.window, so a probe waking up after one found nothing to replace. A hidden
-// window is still b.window, so without this guard a probe that judged the page
-// black or silent would build a fresh window and pop it onto the user's screen
-// seconds after they closed it — a healthy hidden page can go quiet, and a dead
-// one the user already dismissed is nobody's problem until the next show.
+// hide-on-close and the liveness probe. A hidden window is still b.window, so
+// without this guard a probe that judged the page black or silent would build a
+// fresh window and pop it onto the user's screen seconds after they closed it —
+// a healthy hidden page can go quiet, and a dead one the user already dismissed
+// is nobody's problem until the next show.
 func TestProbeAfterShowLeavesHiddenWindowAlone(t *testing.T) {
+	const gen = 1
 	win := &application.WebviewWindow{}
 	revived := make(chan struct{}, 1)
 
 	b := &nativeBridge{window: win, testProbeDelay: 10 * time.Millisecond}
+	b.windowGen.Store(gen)
 	b.reviveFn = func(*application.WebviewWindow) { revived <- struct{}{} }
 
 	// Black-window evidence, then the user closes (hides) before the verdict.
-	b.Heartbeat(-1, false, false, 0)
-	b.probeAfterShow(win, 0, false)
+	b.Heartbeat(-1, false, false, gen)
+	b.probeAfterShow(showAt(win, gen, 1), false)
 	b.hidden.Store(true)
 
 	select {
@@ -604,20 +727,22 @@ func TestProbeAfterShowLeavesHiddenWindowAlone(t *testing.T) {
 // restored webview whose surface never came back — the blank shell — so the probe
 // must revive it, while an ordinary minimise (native window not shown) must not.
 func TestProbeRepairsHiddenMismatch(t *testing.T) {
+	const gen = 1
 	win := &application.WebviewWindow{}
 	revived := make(chan struct{}, 1)
 	state := nativeWindowState{visible: true, focused: true}
 
 	b := &nativeBridge{window: win, testProbeDelay: 10 * time.Millisecond, testMismatchWait: 10 * time.Millisecond}
+	b.windowGen.Store(gen)
 	b.testNativeState = func(*application.WebviewWindow) nativeWindowState { return state }
 	b.reviveFn = func(*application.WebviewWindow) { revived <- struct{}{} }
 
-	b.Heartbeat(-1, true, false, 0) // page claims hidden, native window up
-	// The probe anchors its verdict at its own start; evidence seeded in the
-	// future is unambiguously "after the show" without sleeping.
-	setEvidence(&b.lastHiddenBeat, 0, time.Now().Add(time.Second))
-	setEvidence(&b.lastBeat, 0, time.Now().Add(time.Second))
-	b.probeAfterShow(win, 0, false)
+	show := showAt(win, gen, 1)
+	// Evidence seeded in the future is unambiguously "after the show" without
+	// sleeping; the show anchor is captured by the probe's own start.
+	setEvidence(&b.lastHiddenBeat, gen, time.Now().Add(time.Second))
+	setEvidence(&b.lastBeat, gen, time.Now().Add(time.Second))
+	b.probeAfterShow(show, false)
 
 	select {
 	case <-revived:
@@ -630,14 +755,15 @@ func TestProbeRepairsHiddenMismatch(t *testing.T) {
 	win2 := &application.WebviewWindow{}
 	revived2 := make(chan struct{}, 1)
 	b2 := &nativeBridge{window: win2, testProbeDelay: 10 * time.Millisecond, testMismatchWait: 10 * time.Millisecond}
+	b2.windowGen.Store(gen)
 	b2.testNativeState = func(*application.WebviewWindow) nativeWindowState {
 		return nativeWindowState{visible: false}
 	}
 	b2.reviveFn = func(*application.WebviewWindow) { revived2 <- struct{}{} }
-	b2.Heartbeat(-1, true, false, 0)
-	setEvidence(&b2.lastHiddenBeat, 0, time.Now().Add(time.Second))
-	setEvidence(&b2.lastBeat, 0, time.Now().Add(time.Second))
-	b2.probeAfterShow(win2, 0, false)
+	show2 := showAt(win2, gen, 1)
+	setEvidence(&b2.lastHiddenBeat, gen, time.Now().Add(time.Second))
+	setEvidence(&b2.lastBeat, gen, time.Now().Add(time.Second))
+	b2.probeAfterShow(show2, false)
 	select {
 	case <-revived2:
 		t.Error("a legitimately hidden window was revived")
@@ -650,18 +776,20 @@ func TestProbeRepairsHiddenMismatch(t *testing.T) {
 // another app. Only a mismatch with the window actually in the foreground is a
 // lost surface.
 func TestProbeMismatchRequiresForeground(t *testing.T) {
+	const gen = 1
 	win := &application.WebviewWindow{}
 	revived := make(chan struct{}, 1)
 	b := &nativeBridge{window: win, testProbeDelay: 10 * time.Millisecond, testMismatchWait: 10 * time.Millisecond}
+	b.windowGen.Store(gen)
 	b.testNativeState = func(*application.WebviewWindow) nativeWindowState {
 		return nativeWindowState{visible: true, focused: false}
 	}
 	b.reviveFn = func(*application.WebviewWindow) { revived <- struct{}{} }
 
-	b.Heartbeat(-1, true, false, 0)
-	setEvidence(&b.lastHiddenBeat, 0, time.Now().Add(time.Second))
-	setEvidence(&b.lastBeat, 0, time.Now().Add(time.Second))
-	b.probeAfterShow(win, 0, false)
+	show := showAt(win, gen, 1)
+	setEvidence(&b.lastHiddenBeat, gen, time.Now().Add(time.Second))
+	setEvidence(&b.lastBeat, gen, time.Now().Add(time.Second))
+	b.probeAfterShow(show, false)
 	select {
 	case <-revived:
 		t.Error("a merely occluded window (hidden, visible, not foreground) was revived")
@@ -672,9 +800,191 @@ func TestProbeMismatchRequiresForeground(t *testing.T) {
 	}
 }
 
+// TestAwaitReplacementCommitsOnFrame pins the "retire the old window only once
+// the replacement painted" contract, through the retirement seam.
+func TestAwaitReplacementCommitsOnFrame(t *testing.T) {
+	old := &application.WebviewWindow{}
+	replacement := &application.WebviewWindow{}
+	var retired []*application.WebviewWindow
+
+	b := &nativeBridge{testFirstFrame: 200 * time.Millisecond}
+	b.windowGen.Store(2)
+	b.windowMu.Lock()
+	b.window = replacement
+	b.windowMu.Unlock()
+	b.testNativeState = func(*application.WebviewWindow) nativeWindowState {
+		return nativeWindowState{visible: true, focused: true}
+	}
+	b.testRetire = func(w *application.WebviewWindow) { retired = append(retired, w) }
+
+	show := windowShow{win: replacement, gen: 2, epoch: 1, shownAt: time.Now()}
+	go b.awaitReplacement(show, old, 1)
+	time.Sleep(50 * time.Millisecond)
+	if len(retired) != 0 {
+		t.Fatal("the old window must not be retired before the replacement paints")
+	}
+	setEvidence(&b.lastFrame, 2, time.Now().Add(time.Second))
+	deadline := time.Now().Add(2 * time.Second)
+	for len(retired) == 0 && time.Now().Before(deadline) {
+		time.Sleep(10 * time.Millisecond)
+	}
+	if len(retired) != 1 || retired[0] != old {
+		t.Errorf("retired = %v, want exactly the old window after the first frame", retired)
+	}
+}
+
+// TestAwaitReplacementRollsBackWithoutFrame pins the failure branch: no frame
+// within the budget means the blank replacement is closed, the old window becomes
+// the managed one again (its generation restored) and nothing is left unmanaged.
+func TestAwaitReplacementRollsBackWithoutFrame(t *testing.T) {
+	old := &application.WebviewWindow{}
+	replacement := &application.WebviewWindow{}
+	var retired []*application.WebviewWindow
+
+	b := &nativeBridge{testFirstFrame: 80 * time.Millisecond}
+	b.windowGen.Store(2)
+	b.windowMu.Lock()
+	b.window = replacement
+	b.windowMu.Unlock()
+	b.testNativeState = func(*application.WebviewWindow) nativeWindowState {
+		return nativeWindowState{visible: true, focused: true}
+	}
+	b.testRetire = func(w *application.WebviewWindow) { retired = append(retired, w) }
+
+	show := windowShow{win: replacement, gen: 2, epoch: 1, shownAt: time.Now()}
+	b.awaitReplacement(show, old, 1)
+
+	b.windowMu.Lock()
+	managed := b.window
+	b.windowMu.Unlock()
+	if managed != old {
+		t.Errorf("managed window = %v, want the old window back after a failed repair", managed)
+	}
+	if got := b.windowGen.Load(); got != 1 {
+		t.Errorf("window generation = %d, want 1 restored so the old page's beats keep counting", got)
+	}
+	if len(retired) != 1 || retired[0] != replacement {
+		t.Errorf("retired = %v, want the blank replacement only", retired)
+	}
+}
+
+// TestAwaitReplacementPausesWhileHidden pins that a user who puts the window away
+// mid-acceptance gets a pause, not a failure: an ordinary hide is not a failed
+// load.
+func TestAwaitReplacementPausesWhileHidden(t *testing.T) {
+	old := &application.WebviewWindow{}
+	replacement := &application.WebviewWindow{}
+	var retired atomic.Int32
+
+	b := &nativeBridge{testFirstFrame: 60 * time.Millisecond}
+	b.windowGen.Store(2)
+	b.windowMu.Lock()
+	b.window = replacement
+	b.windowMu.Unlock()
+	b.testNativeState = func(*application.WebviewWindow) nativeWindowState {
+		return nativeWindowState{visible: true, focused: true}
+	}
+	b.testRetire = func(*application.WebviewWindow) { retired.Add(1) }
+	b.hidden.Store(true)
+
+	done := make(chan struct{})
+	show := windowShow{win: replacement, gen: 2, epoch: 1, shownAt: time.Now()}
+	go func() {
+		b.awaitReplacement(show, old, 1)
+		close(done)
+	}()
+
+	time.Sleep(150 * time.Millisecond)
+	if retired.Load() != 0 {
+		t.Fatal("a hidden window must pause acceptance, not fail it")
+	}
+	b.hidden.Store(false)
+	select {
+	case <-done:
+	case <-time.After(2 * time.Second):
+		t.Fatal("acceptance never resumed after the window was shown again")
+	}
+}
+
+// TestReattachRestoresGeneration pins the rollback guard: the old window may only
+// take over while the shell still points at the replacement it was swapped for.
+func TestReattachRestoresGeneration(t *testing.T) {
+	old := &application.WebviewWindow{}
+	replacement := &application.WebviewWindow{}
+
+	b := &nativeBridge{}
+	b.windowGen.Store(2)
+	b.windowMu.Lock()
+	b.window = replacement
+	b.windowMu.Unlock()
+	if !b.reattach(old, 1, 2) {
+		t.Fatal("reattach must accept the replacement's own generation")
+	}
+	if b.currentWindow() != old || b.windowGen.Load() != 1 {
+		t.Error("reattach must restore both the pointer and the generation")
+	}
+
+	// A newer replacement must not be overwritten by an older rollback.
+	b.windowGen.Store(3)
+	if b.reattach(old, 1, 2) {
+		t.Error("reattach must refuse when the shell moved on to a newer generation")
+	}
+}
+
+// TestCheckBlackWindowUsesLatestState pins the P1-3 fix: the watchdog decides
+// from the page's newest report, so neither a historical hidden beat nor a frame
+// that landed once before the stall can excuse it forever. A hidden-and-unfocused
+// page (locked session, another app in front) is still left alone.
+func TestCheckBlackWindowUsesLatestState(t *testing.T) {
+	stall := 4 * time.Minute
+	staleMS := int64(stall / time.Millisecond)
+
+	cases := []struct {
+		name      string
+		frameAge  int64
+		hidden    bool
+		focused   bool
+		wantRetry bool
+	}{
+		{"painted once, then stalled while visible and focused", staleMS, false, true, true},
+		{"hidden while claiming focus and native window is focused: stuck visibility", staleMS, true, true, true},
+		{"hidden and unfocused: locked or another app in front", staleMS, true, false, false},
+		{"frames still fresh", int64(time.Minute / time.Millisecond), false, true, false},
+		{"never painted but hidden and unfocused", -1, true, false, false},
+	}
+
+	for _, tc := range cases {
+		win := &application.WebviewWindow{}
+		revived := make(chan struct{}, 1)
+		b := &nativeBridge{window: win}
+		b.windowGen.Store(1)
+		b.testNativeState = func(*application.WebviewWindow) nativeWindowState {
+			return nativeWindowState{visible: true, focused: true}
+		}
+		b.reviveFn = func(*application.WebviewWindow) { revived <- struct{}{} }
+		b.lastShownAt.Store(time.Now().Add(-stall).UnixNano())
+		// A "historical" frame from before the stall, then the newest report.
+		setEvidence(&b.lastFrame, 1, time.Now().Add(-stall))
+		setEvidence(&b.lastHiddenBeat, 1, time.Now().Add(-stall))
+		b.Heartbeat(tc.frameAge, tc.hidden, tc.focused, 1)
+
+		b.checkBlackWindow(time.Now())
+		select {
+		case <-revived:
+			if !tc.wantRetry {
+				t.Errorf("%s: unexpected revive", tc.name)
+			}
+		case <-time.After(100 * time.Millisecond):
+			if tc.wantRetry {
+				t.Errorf("%s: no revive, but the state is a stalled window", tc.name)
+			}
+		}
+	}
+}
+
 // TestNudgeIsSingleFlight pins the per-window repaint gate: the shell's post-show
 // nudge and the page's visibilitychange nudge must not run their resize/restore
-// pairs over each other.
+// pairs over each other, and the slot is held until the whole restore task ends.
 func TestNudgeIsSingleFlight(t *testing.T) {
 	win := &application.WebviewWindow{}
 	b := &nativeBridge{}
@@ -689,4 +999,40 @@ func TestNudgeIsSingleFlight(t *testing.T) {
 		t.Error("after the first nudge finished a new one must be admitted")
 	}
 	b.endNudge(win)
+}
+
+// TestNudgeOwnership pins the stale-callback guard: a replaceable main window is
+// only "owned" while it is current AND its generation matches; a detached window
+// is owned by nobody, while auxiliary windows keep their own identity.
+func TestNudgeOwnership(t *testing.T) {
+	main1 := &application.WebviewWindow{}
+	main2 := &application.WebviewWindow{}
+	aux := &application.WebviewWindow{}
+
+	b := &nativeBridge{window: main1}
+	b.windowGen.Store(1)
+	if !b.nudgeWindowOwned(main1, 1) {
+		t.Error("the current main window of its own generation must be owned")
+	}
+	if b.nudgeWindowOwned(main1, 2) {
+		t.Error("a stale generation must not be treated as the same window")
+	}
+
+	// After a replacement, the old pointer is owned by nobody — this is exactly
+	// the case the generation check missed before.
+	b.windowMu.Lock()
+	b.window = main2
+	b.windowMu.Unlock()
+	b.windowGen.Store(2)
+	if b.nudgeWindowOwned(main1, 1) {
+		t.Error("a replaced window's stale restore callback must stand down")
+	}
+	if !b.nudgeWindowOwned(main2, 2) {
+		t.Error("the current replacement must be owned")
+	}
+
+	b.pet.Store(aux)
+	if !b.nudgeWindowOwned(aux, 99) {
+		t.Error("an auxiliary window must be owned through its own identity, not the main generation")
+	}
 }
