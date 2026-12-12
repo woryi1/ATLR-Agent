@@ -103,7 +103,7 @@ func (f *fakeNative) Print() error {
 	f.printCalls++
 	return f.printErr
 }
-func (f *fakeNative) Heartbeat(frameAgeMS int64, hidden bool, focused ...bool) {
+func (f *fakeNative) Heartbeat(frameAgeMS int64, hidden bool, focused bool, windowGen uint64) {
 	f.heartbeatCalls++
 	f.gotFrameAgeMS = frameAgeMS
 	f.gotHidden = hidden

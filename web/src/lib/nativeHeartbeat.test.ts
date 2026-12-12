@@ -116,6 +116,9 @@ describe('startNativeHeartbeat inside the desktop shell', () => {
     const [path, init] = mocks.request.mock.calls[0]
     expect(path).toBe('/api/native/heartbeat')
     expect(init.method).toBe('POST')
+    // The generation rides along so the shell never attributes this page's
+    // evidence to a window that replaced it. Absent from the URL here → 0.
+    expect(lastBody().window_gen).toBe(0)
     stop()
   })
 

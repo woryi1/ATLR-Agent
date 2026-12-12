@@ -30,7 +30,13 @@
   <script>
     (function(){try{
       var root=document.getElementById('dsh-startup-root');
-      var off=localStorage.getItem('atlr.startupAnim')==='0'
+      /* nosplash=1 marks a window the desktop shell created to REPAIR a dead
+         surface (cmd/octo-desktop/bridge.go shellURL). Such a window is a
+         recovery, not a launch: it must not replay the startup animation —
+         its sessionStorage is empty, so the splash would look like a cold boot
+         and wait for clicks on what is supposed to be an invisible repair. */
+      var recover=/[?&]nosplash=1(?:&|$)/.test(location.search);
+      var off=recover||localStorage.getItem('atlr.startupAnim')==='0'
         ||sessionStorage.getItem('dsh-startup-screen:shown')==='1';
       if(off){
         if(root&&root.parentNode)root.parentNode.removeChild(root);

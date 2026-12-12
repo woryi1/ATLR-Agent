@@ -19,6 +19,16 @@ const BEAT_MS = 5000
 // frames at all. They are sent as separate fields for that reason.
 const NO_FRAMES = -1
 
+// The window generation the shell stamped into this page's URL (see shellURL in
+// cmd/octo-desktop/bridge.go). Every beat echoes it so the shell can tell this
+// page's evidence apart from a replaced window's, whose beats keep arriving
+// while its successor loads. 0 when absent (non-shell page, or an older build):
+// the shell then attributes the beat to the current generation.
+const WINDOW_GEN = (() => {
+  if (typeof location === 'undefined') return 0
+  return parseInt(new URLSearchParams(location.search).get('wgen') ?? '', 10) || 0
+})()
+
 // startNativeHeartbeat begins beating and returns a stop function. No-op (and
 // zero traffic) outside the desktop shell — the endpoint only exists there.
 export function startNativeHeartbeat(): () => void {
@@ -55,6 +65,7 @@ export function startNativeHeartbeat(): () => void {
         frame_age_ms: frameAge,
         hidden: document.hidden,
         focused: document.hasFocus(),
+        window_gen: WINDOW_GEN,
       }),
     }).catch(() => {
       // Best-effort: a failed beat reads as silence, and silence after a show

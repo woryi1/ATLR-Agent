@@ -127,7 +127,12 @@ type NativeBridge interface {
 	// A visible page that beats without ever producing a frame is the black-
 	// window signature — conflating that with "hidden" would make the failure
 	// this whole mechanism exists for undetectable.
-	Heartbeat(frameAgeMS int64, hidden bool, focused ...bool)
+	//
+	// windowGen is the window generation the page read from its own URL (the
+	// shell stamps it there). It keeps a replaced window's beats from being
+	// judged as its successor's; 0 means "the sender did not say", which the
+	// bridge treats as the current generation.
+	Heartbeat(frameAgeMS int64, hidden bool, focused bool, windowGen uint64)
 
 	// Repaint asks the shell to nudge every visible WebView2 surface so the
 	// compositor submits a fresh frame. It is the non-destructive first response
@@ -377,9 +382,10 @@ func (s *Server) handleNativeMinimise(w http.ResponseWriter, r *http.Request) {
 }
 
 type nativeHeartbeatRequest struct {
-	FrameAgeMS int64 `json:"frame_age_ms"`
-	Hidden     bool  `json:"hidden"`
-	Focused    bool  `json:"focused"`
+	FrameAgeMS int64  `json:"frame_age_ms"`
+	Hidden     bool   `json:"hidden"`
+	Focused    bool   `json:"focused"`
+	WindowGen  uint64 `json:"window_gen"`
 }
 
 // POST /api/native/heartbeat — liveness beat from the page inside the desktop
@@ -400,7 +406,7 @@ func (s *Server) handleNativeHeartbeat(w http.ResponseWriter, r *http.Request) {
 	// letting a malformed beat mask a black window.
 	req := nativeHeartbeatRequest{FrameAgeMS: -1}
 	_ = readBodyJSON(r, &req)
-	s.cfg.Native.Heartbeat(req.FrameAgeMS, req.Hidden, req.Focused)
+	s.cfg.Native.Heartbeat(req.FrameAgeMS, req.Hidden, req.Focused, req.WindowGen)
 	writeJSON(w, http.StatusOK, map[string]any{"ok": true})
 }
 

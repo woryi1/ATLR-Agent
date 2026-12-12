@@ -612,6 +612,14 @@ func startHub(app *application.App, bridge *nativeBridge, settings desktopSettin
 	}()
 
 	bridge.showWindow()
+
+	// Diagnostics for the two native-shell reports that leave no trace today:
+	// the probabilistic black window after a tray restore, and Windows painting
+	// "Not Responding" over a page that is still running. Both are no-ops in a
+	// healthy session (slow samples only) and the stress loop only starts when
+	// ATLR_TRAY_STRESS is set.
+	bridge.startUIThreadWatch()
+	startTrayStress(bridge)
 }
 
 // listenHub binds addr, retrying for up to grace so a just-stopped daemon has
@@ -740,7 +748,14 @@ func refreshTrayLoop(app *application.App, tray *application.SystemTray, bridge 
 	t := time.NewTicker(3 * time.Second)
 	defer t.Stop()
 	for range t.C {
+		start := time.Now()
 		sig := trayMenuSignature(bridge)
+		// Timing evidence for the performance report: this runs every 3s for
+		// the whole session and touches the data directory, so a slow disk (or a
+		// huge profile list) would show up here and nowhere else.
+		if cost := time.Since(start); cost > 100*time.Millisecond {
+			slog.Warn("tray refresh: signature is slow", "ms", cost.Milliseconds())
+		}
 		if sig == last {
 			continue
 		}

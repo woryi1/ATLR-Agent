@@ -19,6 +19,10 @@ import (
 // side of that contract. On darwin the URL also carries the host's macOS major
 // version (the titlebar rows need it at first paint — see shellURL), which the
 // frontend reads as the macos query param in web/src/lib/stores.ts.
+//
+// The generation is what the page echoes back on every heartbeat, and nosplash
+// is what keeps a repair window from replaying the startup animation; both are
+// read by the page, so both are pinned here.
 func TestShellURL(t *testing.T) {
 	const base = "http://127.0.0.1:8088"
 
@@ -32,24 +36,48 @@ func TestShellURL(t *testing.T) {
 	}
 
 	tests := []struct {
-		name string
-		hash string
-		want string
+		name       string
+		hash       string
+		gen        uint64
+		recovering bool
+		want       string
 	}{
-		{"no hash", "", base + "/?" + query},
-		{"with hash", "settings", base + "/?" + query + "#settings"},
-		{"nested route", "chat/abc123", base + "/?" + query + "#chat/abc123"},
+		{"no hash", "", 0, false, base + "/?" + query},
+		{"with hash", "settings", 0, false, base + "/?" + query + "#settings"},
+		{"nested route", "chat/abc123", 0, false, base + "/?" + query + "#chat/abc123"},
+		{"generation", "", 7, false, base + "/?shell=octo-desktop&wgen=7" + macosSuffix()},
+		{"recovering", "settings", 3, true, base + "/?shell=octo-desktop&wgen=3&nosplash=1" + macosSuffix() + "#settings"},
 	}
 	for _, tt := range tests {
-		if got := shellURL(base, tt.hash); got != tt.want {
-			t.Errorf("shellURL(%q, %q) = %q, want %q", base, tt.hash, got, tt.want)
+		if got := shellURL(base, tt.hash, tt.gen, tt.recovering); got != tt.want {
+			t.Errorf("shellURL(%q, %q, gen=%d, recovering=%v) = %q, want %q",
+				base, tt.hash, tt.gen, tt.recovering, got, tt.want)
 		}
 	}
 
 	// The marker must survive on every variant — it is the sole nativeShell signal.
-	if got := shellURL(base, "x"); !strings.Contains(got, "shell=octo-desktop") {
+	if got := shellURL(base, "x", 2, true); !strings.Contains(got, "shell=octo-desktop") {
 		t.Fatalf("shellURL dropped the desktop marker: %q", got)
 	}
+}
+
+// macosSuffix is the darwin-only tail shellURL appends after the generation and
+// nosplash params (empty elsewhere).
+func macosSuffix() string {
+	if runtime.GOOS != "darwin" {
+		return ""
+	}
+	major, _, _ := strings.Cut(server.OSVersion(), ".")
+	return "&macos=" + major
+}
+
+// setEvidence seeds one liveness sample without going through Heartbeat, for
+// cases that need a timestamp relative to the show anchor.
+func setEvidence(dst *atomic.Pointer[beatEvidence], gen uint64, at time.Time) {
+	if at.IsZero() {
+		return
+	}
+	noteEvidence(dst, gen, at.UnixNano())
 }
 
 // TestJudgePage covers the feature's central decision, whose two failure
@@ -58,6 +86,11 @@ func TestShellURL(t *testing.T) {
 // draft, stealing focus). Only post-show evidence counts — pre-show silence is
 // legitimate, since system sleep freezes the page and Chromium throttles a
 // long-hidden page's timers to roughly once a minute.
+//
+// The native window state is part of the verdict: a page that reports hidden
+// while the native shell is NOT showing it is simply minimized/occluded and owes
+// no frames, but the same report while the shell IS showing it is the
+// restored-but-blank failure.
 func TestJudgePage(t *testing.T) {
 	shownAt := time.Now()
 	before, after := shownAt.Add(-time.Minute), shownAt.Add(time.Second)
@@ -66,30 +99,49 @@ func TestJudgePage(t *testing.T) {
 		frameAt  time.Time // zero = never
 		hiddenAt time.Time // zero = never
 		beatAt   time.Time // zero = never
+		native   bool      // native window visible on screen
 		want     pageVerdict
 	}{
-		{"painted after the show", after, time.Time{}, after, pageHealthy},
-		{"hidden after the show: owes no frames", time.Time{}, after, after, pageHealthy},
-		{"beats, visible, never painted: black", time.Time{}, time.Time{}, after, pageBlack},
-		{"beats, frames only from before the show: black", before, time.Time{}, after, pageBlack},
-		{"beats, hidden only from before the show: black", time.Time{}, before, after, pageBlack},
-		{"nothing at all since the show", time.Time{}, time.Time{}, time.Time{}, pageSilent},
-		{"only pre-show evidence of everything", before, before, before, pageSilent},
+		{"painted after the show", after, time.Time{}, after, true, pageHealthy},
+		{"hidden after the show, native window down: owes no frames", time.Time{}, after, after, false, pageHealthy},
+		{"hidden after the show, native window up: mismatch", time.Time{}, after, after, true, pageHiddenMismatch},
+		{"beats, visible, never painted: black", time.Time{}, time.Time{}, after, true, pageBlack},
+		{"beats, frames only from before the show: black", before, time.Time{}, after, true, pageBlack},
+		{"beats, hidden only from before the show: black", time.Time{}, before, after, true, pageBlack},
+		{"nothing at all since the show", time.Time{}, time.Time{}, time.Time{}, true, pageSilent},
+		{"only pre-show evidence of everything", before, before, before, true, pageSilent},
 	}
 	for _, tc := range cases {
 		b := &nativeBridge{}
-		if !tc.frameAt.IsZero() {
-			b.lastFrame.Store(tc.frameAt.UnixNano())
-		}
-		if !tc.hiddenAt.IsZero() {
-			b.lastHiddenBeat.Store(tc.hiddenAt.UnixNano())
-		}
-		if !tc.beatAt.IsZero() {
-			b.lastBeat.Store(tc.beatAt.UnixNano())
-		}
-		if got := b.judgePage(shownAt); got != tc.want {
+		setEvidence(&b.lastFrame, 0, tc.frameAt)
+		setEvidence(&b.lastHiddenBeat, 0, tc.hiddenAt)
+		setEvidence(&b.lastBeat, 0, tc.beatAt)
+		if got := b.judgePage(shownAt, 0, tc.native); got != tc.want {
 			t.Errorf("%s: judgePage = %v, want %v", tc.name, got, tc.want)
 		}
+	}
+}
+
+// TestJudgePageIgnoresOtherGenerations pins the generation barrier: a replaced
+// window (a black corpse) keeps beating while the replacement loads, and judging
+// those beats as the successor's is what let a healthy replacement be revived
+// and an empty shell pass as healthy.
+func TestJudgePageIgnoresOtherGenerations(t *testing.T) {
+	shownAt := time.Now().Add(-time.Millisecond)
+	b := &nativeBridge{}
+	after := time.Now()
+
+	// Evidence belongs to generation 1; the window being judged is generation 2.
+	setEvidence(&b.lastBeat, 1, after)
+	setEvidence(&b.lastHiddenBeat, 1, after)
+	if got := b.judgePage(shownAt, 2, false); got != pageSilent {
+		t.Errorf("foreign-generation evidence: judgePage = %v, want pageSilent", got)
+	}
+
+	// The current generation's own evidence is honoured.
+	setEvidence(&b.lastFrame, 2, after)
+	if got := b.judgePage(shownAt, 2, true); got != pageHealthy {
+		t.Errorf("current-generation frame: judgePage = %v, want pageHealthy", got)
 	}
 }
 
@@ -108,18 +160,23 @@ func TestJudgePageBlackFromBirth(t *testing.T) {
 
 	b := &nativeBridge{}
 	for i := 0; i < 5; i++ {
-		b.Heartbeat(-1, false) // visible, rAF never fires
+		b.Heartbeat(-1, false, false, 0) // visible, rAF never fires
 	}
-	if got := b.judgePage(shownAt); got != pageBlack {
+	if got := b.judgePage(shownAt, 0, true); got != pageBlack {
 		t.Errorf("visible page that never painted: judgePage = %v, want pageBlack", got)
 	}
 
 	b2 := &nativeBridge{}
 	for i := 0; i < 5; i++ {
-		b2.Heartbeat(-1, true) // same beats, but hidden
+		b2.Heartbeat(-1, true, false, 0) // same beats, but hidden
 	}
-	if got := b2.judgePage(shownAt); got != pageHealthy {
-		t.Errorf("hidden page: judgePage = %v, want pageHealthy", got)
+	if got := b2.judgePage(shownAt, 0, false); got != pageHealthy {
+		t.Errorf("hidden page with the native window down: judgePage = %v, want pageHealthy", got)
+	}
+	// The same hidden beats are a mismatch when the shell shows the window:
+	// that is the restored-but-blank state the old judge called healthy.
+	if got := b2.judgePage(shownAt, 0, true); got != pageHiddenMismatch {
+		t.Errorf("hidden page with the native window up: judgePage = %v, want pageHiddenMismatch", got)
 	}
 }
 
@@ -129,15 +186,15 @@ func TestJudgePageBlackFromBirth(t *testing.T) {
 func TestJudgePageIgnoresPreShowSilence(t *testing.T) {
 	shownAt := time.Now()
 	b := &nativeBridge{}
-	b.lastBeat.Store(shownAt.Add(-8 * time.Hour).UnixNano()) // asleep all night
-	b.lastFrame.Store(shownAt.Add(-8 * time.Hour).UnixNano())
-	if got := b.judgePage(shownAt); got != pageSilent {
+	setEvidence(&b.lastBeat, 0, shownAt.Add(-8*time.Hour)) // asleep all night
+	setEvidence(&b.lastFrame, 0, shownAt.Add(-8*time.Hour))
+	if got := b.judgePage(shownAt, 0, true); got != pageSilent {
 		t.Fatalf("precondition: judgePage = %v, want pageSilent with only pre-show evidence", got)
 	}
 	// The page wakes and paints after the show.
-	b.lastBeat.Store(shownAt.Add(200 * time.Millisecond).UnixNano())
-	b.lastFrame.Store(shownAt.Add(200 * time.Millisecond).UnixNano())
-	if got := b.judgePage(shownAt); got != pageHealthy {
+	setEvidence(&b.lastBeat, 0, shownAt.Add(200*time.Millisecond))
+	setEvidence(&b.lastFrame, 0, shownAt.Add(200*time.Millisecond))
+	if got := b.judgePage(shownAt, 0, true); got != pageHealthy {
 		t.Errorf("judgePage = %v, want pageHealthy: painting after the show clears it however long it slept", got)
 	}
 }
@@ -170,24 +227,24 @@ func TestHeartbeatSignals(t *testing.T) {
 
 	// Visible beat: records JS liveness and a frame time derived from the age.
 	before := time.Now()
-	b.Heartbeat(3000, false)
+	b.Heartbeat(3000, false, false, 0)
 	after := time.Now()
-	if beat := time.Unix(0, b.lastBeat.Load()); beat.Before(before) || beat.After(after) {
+	if beat := time.Unix(0, b.lastBeat.Load().at); beat.Before(before) || beat.After(after) {
 		t.Errorf("lastBeat = %v, want within [%v, %v]", beat, before, after)
 	}
-	frame := time.Unix(0, b.lastFrame.Load())
+	frame := time.Unix(0, b.lastFrame.Load().at)
 	if frame.Before(before.Add(-3*time.Second)) || frame.After(after.Add(-3*time.Second)) {
 		t.Errorf("lastFrame = %v, want ~3s before the beat", frame)
 	}
-	if b.lastHiddenBeat.Load() != 0 {
+	if b.lastHiddenBeat.Load() != nil {
 		t.Error("a visible beat must not record a hidden beat")
 	}
 
 	// Hidden beat: records liveness + "owes no frames", and leaves the frame
 	// evidence untouched.
 	frameBefore := b.lastFrame.Load()
-	b.Heartbeat(-1, true)
-	if b.lastHiddenBeat.Load() == 0 {
+	b.Heartbeat(-1, true, false, 0)
+	if b.lastHiddenBeat.Load() == nil {
 		t.Error("a hidden beat must be recorded so the probe expects no frames")
 	}
 	if b.lastFrame.Load() != frameBefore {
@@ -197,7 +254,7 @@ func TestHeartbeatSignals(t *testing.T) {
 	// Visible with no frame yet: liveness only. It must NOT be filed as
 	// "owes no frames" — that is the black-window signature.
 	hiddenBefore := b.lastHiddenBeat.Load()
-	b.Heartbeat(-1, false)
+	b.Heartbeat(-1, false, false, 0)
 	if b.lastHiddenBeat.Load() != hiddenBefore {
 		t.Error("a visible never-painted beat must not count as hidden")
 	}
@@ -207,9 +264,9 @@ func TestHeartbeatSignals(t *testing.T) {
 
 	// Monotonic: a stale report (a focus beat whose rAF has not ticked yet,
 	// clock skew) must not move lastFrame backwards.
-	b.Heartbeat(0, false) // fresh frame, now
+	b.Heartbeat(0, false, false, 0) // fresh frame, now
 	newest := b.lastFrame.Load()
-	b.Heartbeat(int64(time.Minute/time.Millisecond), false) // claims a minute-old frame
+	b.Heartbeat(int64(time.Minute/time.Millisecond), false, false, 0) // claims a minute-old frame
 	if b.lastFrame.Load() != newest {
 		t.Error("a staler frame report must not overwrite newer frame evidence")
 	}
@@ -217,9 +274,23 @@ func TestHeartbeatSignals(t *testing.T) {
 	// Clamp: an absurd age can't push lastFrame into the distant past (which,
 	// with the monotonic rule, is the only way to fake a stall).
 	b2 := &nativeBridge{}
-	b2.Heartbeat(1<<62, false)
-	if age := time.Since(time.Unix(0, b2.lastFrame.Load())); age > maxReportedFrameAge+time.Minute {
+	b2.Heartbeat(1<<62, false, false, 0)
+	if age := time.Since(time.Unix(0, b2.lastFrame.Load().at)); age > maxReportedFrameAge+time.Minute {
 		t.Errorf("frame age clamp failed: lastFrame is %v old", age)
+	}
+
+	// A beat from an older generation must not overwrite the current one's
+	// evidence, and the current generation's samples carry their own tag.
+	b3 := &nativeBridge{}
+	b3.windowGen.Store(5)
+	b3.Heartbeat(0, false, true, 5)
+	current := b3.lastBeat.Load()
+	b3.Heartbeat(0, false, false, 4) // late beat from the replaced window
+	if b3.lastBeat.Load() != current {
+		t.Error("a replaced window's late beat must not overwrite the current window's evidence")
+	}
+	if b3.lastFocusBeat.Load() == nil {
+		t.Error("a focused visible beat must be recorded for the watchdog")
 	}
 }
 
@@ -233,6 +304,14 @@ func TestProbeConstants(t *testing.T) {
 	}
 	if reviveCooldown <= frameProbeDelay {
 		t.Errorf("reviveCooldown (%v) must exceed one probe cycle (%v)", reviveCooldown, frameProbeDelay)
+	}
+	if firstFrameTimeout <= frameProbeDelay {
+		t.Errorf("firstFrameTimeout (%v) must exceed one restore probe cycle (%v): a cold window has to load before it can beat",
+			firstFrameTimeout, frameProbeDelay)
+	}
+	if hiddenMismatchGrace <= heartbeatInterval {
+		t.Errorf("hiddenMismatchGrace (%v) must outlast one beat (%v) so a lagging visibility update is not read as a dead surface",
+			hiddenMismatchGrace, heartbeatInterval)
 	}
 }
 
@@ -280,15 +359,15 @@ func TestProbeAfterShowHealthyPathAndFlag(t *testing.T) {
 	b := &nativeBridge{window: win, testProbeDelay: 10 * time.Millisecond}
 
 	// Nil window: no probe, no flag left set.
-	b.probeAfterShow(nil)
+	b.probeAfterShow(nil, 0, false)
 	if b.probeInFlight.Load() {
 		t.Error("probeInFlight must not stay set when there is no window to probe")
 	}
 
 	// Healthy: a frame lands after the show, so the probe must leave the window
 	// attached and clear its flag.
-	b.lastFrame.Store(time.Now().Add(time.Second).UnixNano())
-	b.probeAfterShow(win)
+	setEvidence(&b.lastFrame, 0, time.Now().Add(time.Second))
+	b.probeAfterShow(win, 0, false)
 	deadline := time.Now().Add(2 * time.Second)
 	for b.probeInFlight.Load() && time.Now().Before(deadline) {
 		time.Sleep(5 * time.Millisecond)
@@ -323,8 +402,8 @@ func TestProbeAfterShowRevivesBlackWindow(t *testing.T) {
 	}
 
 	// Beats arrive, the page claims to be visible, no frame ever lands: black.
-	b.Heartbeat(-1, false)
-	b.probeAfterShow(win)
+	b.Heartbeat(-1, false, false, 0)
+	b.probeAfterShow(win, 0, false)
 
 	select {
 	case old := <-got:
@@ -353,10 +432,10 @@ func TestProbeAfterShowGivesSilenceASecondChance(t *testing.T) {
 	b := &nativeBridge{window: win, testProbeDelay: 30 * time.Millisecond}
 	b.reviveFn = func(*application.WebviewWindow) { revived <- struct{}{} }
 
-	b.probeAfterShow(win) // no beats at all → pageSilent
+	b.probeAfterShow(win, 0, false) // no beats at all → pageSilent
 	// Report in before the second cycle elapses.
 	time.Sleep(40 * time.Millisecond)
-	b.Heartbeat(0, false)
+	b.Heartbeat(0, false, false, 0)
 
 	select {
 	case <-revived:
@@ -387,9 +466,9 @@ func TestProbeAfterShowCollapsesConcurrentProbes(t *testing.T) {
 		<-release // park the first probe with probeInFlight still held
 	}
 
-	b.probeAfterShow(first)
+	b.probeAfterShow(first, 0, false)
 	// Evidence must land AFTER the show to count: visible, never painted → black.
-	b.Heartbeat(-1, false)
+	b.Heartbeat(-1, false, false, 0)
 
 	// Wait until the first probe is parked inside the revive hand-off.
 	deadline := time.Now().Add(2 * time.Second)
@@ -410,8 +489,8 @@ func TestProbeAfterShowCollapsesConcurrentProbes(t *testing.T) {
 	b.window = second
 	b.windowMu.Unlock()
 	b.lastRevive.Store(0)
-	b.probeAfterShow(second)
-	b.Heartbeat(-1, false) // black evidence for the second window, after its show
+	b.probeAfterShow(second, 0, false)
+	b.Heartbeat(-1, false, false, 0) // black evidence for the second window, after its show
 
 	close(release) // let the first probe finish
 	time.Sleep(100 * time.Millisecond)
@@ -503,8 +582,8 @@ func TestProbeAfterShowLeavesHiddenWindowAlone(t *testing.T) {
 	b.reviveFn = func(*application.WebviewWindow) { revived <- struct{}{} }
 
 	// Black-window evidence, then the user closes (hides) before the verdict.
-	b.Heartbeat(-1, false)
-	b.probeAfterShow(win)
+	b.Heartbeat(-1, false, false, 0)
+	b.probeAfterShow(win, 0, false)
 	b.hidden.Store(true)
 
 	select {
@@ -518,4 +597,96 @@ func TestProbeAfterShowLeavesHiddenWindowAlone(t *testing.T) {
 	if b.lastRevive.Load() != 0 {
 		t.Error("a skipped revive must not consume the revive budget")
 	}
+}
+
+// TestProbeRepairsHiddenMismatch covers the state the old verdict called healthy:
+// the native window is up, but the page keeps reporting hidden. That is a
+// restored webview whose surface never came back — the blank shell — so the probe
+// must revive it, while an ordinary minimise (native window not shown) must not.
+func TestProbeRepairsHiddenMismatch(t *testing.T) {
+	win := &application.WebviewWindow{}
+	revived := make(chan struct{}, 1)
+	state := nativeWindowState{visible: true, focused: true}
+
+	b := &nativeBridge{window: win, testProbeDelay: 10 * time.Millisecond, testMismatchWait: 10 * time.Millisecond}
+	b.testNativeState = func(*application.WebviewWindow) nativeWindowState { return state }
+	b.reviveFn = func(*application.WebviewWindow) { revived <- struct{}{} }
+
+	b.Heartbeat(-1, true, false, 0) // page claims hidden, native window up
+	// The probe anchors its verdict at its own start; evidence seeded in the
+	// future is unambiguously "after the show" without sleeping.
+	setEvidence(&b.lastHiddenBeat, 0, time.Now().Add(time.Second))
+	setEvidence(&b.lastBeat, 0, time.Now().Add(time.Second))
+	b.probeAfterShow(win, 0, false)
+
+	select {
+	case <-revived:
+	case <-time.After(2 * time.Second):
+		t.Fatal("a page hidden behind a shown native window was never repaired")
+	}
+
+	// Same evidence, but the native window agrees it is not on screen: ordinary
+	// minimise/occlude, never a rebuild.
+	win2 := &application.WebviewWindow{}
+	revived2 := make(chan struct{}, 1)
+	b2 := &nativeBridge{window: win2, testProbeDelay: 10 * time.Millisecond, testMismatchWait: 10 * time.Millisecond}
+	b2.testNativeState = func(*application.WebviewWindow) nativeWindowState {
+		return nativeWindowState{visible: false}
+	}
+	b2.reviveFn = func(*application.WebviewWindow) { revived2 <- struct{}{} }
+	b2.Heartbeat(-1, true, false, 0)
+	setEvidence(&b2.lastHiddenBeat, 0, time.Now().Add(time.Second))
+	setEvidence(&b2.lastBeat, 0, time.Now().Add(time.Second))
+	b2.probeAfterShow(win2, 0, false)
+	select {
+	case <-revived2:
+		t.Error("a legitimately hidden window was revived")
+	case <-time.After(200 * time.Millisecond):
+	}
+}
+
+// TestProbeMismatchRequiresForeground pins the guard that keeps a masked window
+// safe: a page can report hidden while the native window is merely covered by
+// another app. Only a mismatch with the window actually in the foreground is a
+// lost surface.
+func TestProbeMismatchRequiresForeground(t *testing.T) {
+	win := &application.WebviewWindow{}
+	revived := make(chan struct{}, 1)
+	b := &nativeBridge{window: win, testProbeDelay: 10 * time.Millisecond, testMismatchWait: 10 * time.Millisecond}
+	b.testNativeState = func(*application.WebviewWindow) nativeWindowState {
+		return nativeWindowState{visible: true, focused: false}
+	}
+	b.reviveFn = func(*application.WebviewWindow) { revived <- struct{}{} }
+
+	b.Heartbeat(-1, true, false, 0)
+	setEvidence(&b.lastHiddenBeat, 0, time.Now().Add(time.Second))
+	setEvidence(&b.lastBeat, 0, time.Now().Add(time.Second))
+	b.probeAfterShow(win, 0, false)
+	select {
+	case <-revived:
+		t.Error("a merely occluded window (hidden, visible, not foreground) was revived")
+	case <-time.After(200 * time.Millisecond):
+	}
+	if b.currentWindow() != win {
+		t.Error("the window must stay attached")
+	}
+}
+
+// TestNudgeIsSingleFlight pins the per-window repaint gate: the shell's post-show
+// nudge and the page's visibilitychange nudge must not run their resize/restore
+// pairs over each other.
+func TestNudgeIsSingleFlight(t *testing.T) {
+	win := &application.WebviewWindow{}
+	b := &nativeBridge{}
+	if !b.beginNudge(win) {
+		t.Fatal("the first nudge must be admitted")
+	}
+	if b.beginNudge(win) {
+		t.Error("a second nudge for the same window must be collapsed while one is in flight")
+	}
+	b.endNudge(win)
+	if !b.beginNudge(win) {
+		t.Error("after the first nudge finished a new one must be admitted")
+	}
+	b.endNudge(win)
 }
